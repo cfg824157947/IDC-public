@@ -65,3 +65,129 @@ def tiny_config():
             },
         }
     )
+
+
+def quickstart_data(seed=17):
+    """Synthetic counts made exactly as ``examples/quickstart_lowlevel.py::synthetic_data``."""
+    from scipy import sparse
+
+    rng = np.random.default_rng(seed)
+    blocks, metadata = [], []
+    for condition, prefix in [("Healthy", "H"), ("Disease", "D")]:
+        for d in range(4):
+            n = 120
+            affected = np.zeros(n, dtype=bool)
+            if condition == "Disease":
+                affected[rng.choice(n, 60, replace=False)] = True
+            mu = np.full((n, 30), 8.0)
+            mu[affected, :8] *= 5.0
+            mu *= rng.lognormal(0, 0.1, (1, 30))
+            blocks.append(rng.poisson(mu))
+            metadata.extend([{"donor": f"{prefix}{d}", "condition": condition} for _ in range(n)])
+    obs = pd.DataFrame(metadata, index=[f"cell{i}" for i in range(len(metadata))])
+    return ad.AnnData(
+        sparse.csr_matrix(np.vstack(blocks)),
+        obs=obs,
+        var=pd.DataFrame(index=[f"gene{i}" for i in range(30)]),
+    )
+
+
+def quickstart_config():
+    """Configuration of ``examples/quickstart_lowlevel.py::configuration``."""
+    return IDCConfig.from_mapping(
+        {
+            "data": {
+                "expression_source": "X",
+                "upstream_transform": "identity",
+                "control_label": "Healthy",
+                "case_label": "Disease",
+                "donor_key": "donor",
+            }
+        }
+    )
+
+
+def heldout_dl_inputs(n_sparse_genes=6, seed=5):
+    """Held-out inputs for ``within_donor_dl.core`` built like ``examples/heldout_de.py``.
+
+    Each disease donor is scored by IDC + PU fitted on the other donors, and its
+    leave-gene-out scores come from ``LeaveGeneOutScores.from_compact_state``.
+    ``n_sparse_genes`` near-zero count genes (outside the projection) are appended
+    to the test genes so that the per-donor fit rules and NaN paths are exercised.
+    Returns ``(C, donor, score, genes, lg)`` restricted to disease-donor cells.
+    """
+    from scipy import sparse
+    from threadpoolctl import threadpool_limits
+
+    from idc import (
+        compact_state_from_fits,
+        fit_idc,
+        fit_pu,
+        predict_compact_state,
+        transform_cells,
+    )
+    from idc.within_donor_nb import LeaveGeneOutScores
+
+    data, config = quickstart_data(), quickstart_config()
+    disease = data[data.obs.condition == "Disease"].copy()
+    rng = np.random.default_rng(seed)
+    extra = rng.poisson(0.02, (disease.n_obs, n_sparse_genes))
+    counts = sparse.hstack([disease.X, sparse.csr_matrix(extra)]).tocsr()
+    genes = list(disease.var_names) + [f"sparse{i}" for i in range(n_sparse_genes)]
+    donor = disease.obs.donor.to_numpy()
+    score = np.empty(disease.n_obs)
+    lg = {}
+    with threadpool_limits(limits=1):
+        for d in sorted(set(donor)):
+            train = data[data.obs.donor != d].copy()
+            held = disease[donor == d].copy()
+            representation = fit_idc(train, sample_key="donor", condition_key="condition", config=config)
+            embedding = transform_cells(representation, train, config=config)
+            classifier = fit_pu(embedding, sample_key="donor", condition_key="condition", config=config)
+            state = compact_state_from_fits(representation, classifier)
+            prediction, _, _ = predict_compact_state(state, held, config=config)
+            mask = donor == d
+            score[mask] = prediction.disease_like_probability
+            lg[d] = LeaveGeneOutScores.from_compact_state(state, counts[mask], genes, genes)
+    return counts, donor, score, genes, lg
+
+
+TL_GENES = [f"gene{i}" for i in range(28)] + ["MT-CO1", "RPL3", "rareH0"]
+
+
+def tl_adata(seed=23, n_cells=(("A", 60), ("B", 40), ("C", 30))):
+    """Quickstart-style counts extended for ``idc.tl.fit``.
+
+    Donors H0-H3 (Healthy), D0-D3 (Disease) and P0-P1 (Pre, neither case nor control). Cell types: ``A`` in all
+    donors (affected: genes 0-7), ``B`` in all donors (affected: genes 8-15), ``C`` in all Healthy donors but only
+    D0-D1, so PU support (3 donors per class) fails and ``C`` is skipped. Half of the Disease cells and a quarter of
+    the Pre cells are affected. ``MT-CO1`` and ``RPL3`` match the default ``exclude_genes``; ``rareH0`` is expressed
+    only in donor H0, so it passes ``min_cpm`` only when H0 is a training donor. Counts are in ``layers["counts"]``.
+    """
+    from scipy import sparse
+
+    rng = np.random.default_rng(seed)
+    donors = [("H", "Healthy", 4), ("D", "Disease", 4), ("P", "Pre", 2)]
+    affected_genes = {"A": slice(0, 8), "B": slice(8, 16), "C": slice(16, 24)}
+    blocks, metadata = [], []
+    for prefix, condition, count in donors:
+        for d in range(count):
+            donor = f"{prefix}{d}"
+            for celltype, n in n_cells:
+                if celltype == "C" and condition != "Healthy" and d >= 2:
+                    continue
+                affected = np.zeros(n, dtype=bool)
+                share = {"Disease": 0.5, "Pre": 0.25}.get(condition, 0.0)
+                if share:
+                    affected[rng.choice(n, int(n * share), replace=False)] = True
+                mu = np.full((n, len(TL_GENES)), 8.0)
+                mu[affected, affected_genes[celltype]] *= 5.0
+                mu *= rng.lognormal(0, 0.1, (1, len(TL_GENES)))
+                mu[:, TL_GENES.index("rareH0")] = 0.5 if donor == "H0" else 0.0
+                blocks.append(rng.poisson(mu))
+                metadata.extend({"donor": donor, "condition": condition, "celltype": celltype} for _ in range(n))
+    obs = pd.DataFrame(metadata, index=[f"cell{i}" for i in range(len(metadata))])
+    counts = sparse.csr_matrix(np.vstack(blocks))
+    data = ad.AnnData(counts.astype(np.float32), obs=obs, var=pd.DataFrame(index=TL_GENES))
+    data.layers["counts"] = counts
+    return data

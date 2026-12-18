@@ -1,7 +1,7 @@
 # Publish v0.1.0 (commands only; not executed)
 
 The local repository has branch main and annotated tag v0.1.0. Its configured
-origin is https://github.com/cfg824157947/IDC. When approved, ensure that this
+origin is https://github.com/cfg824157947/IDC-public. When approved, ensure that this
 repository exists on GitHub and is empty. Authenticate using GitHub's supported
 login tools, not credentials stored in files.
 
@@ -19,7 +19,7 @@ If downloading the accompanying bundle instead, reconstruct the same history:
 ```bash
 git clone IDC_v0.1.0.bundle IDC
 cd IDC
-git remote set-url origin https://github.com/cfg824157947/IDC
+git remote set-url origin https://github.com/cfg824157947/IDC-public
 git show --no-patch v0.1.0
 git push --atomic origin main refs/tags/v0.1.0
 ```

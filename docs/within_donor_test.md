@@ -1,5 +1,9 @@
 # Final within-donor differential-expression test
 
+Most users should call `idc.tl.within_donor_test` after `idc.tl.fit`
+(see [api.md](api.md)); it selects the case-donor cells and builds the
+leave-gene-out objects described below. This page documents the low-level function.
+
 ```python
 from idc.within_donor_nb import LeaveGeneOutScores
 from idc.within_donor_dl import within_donor_test
@@ -36,6 +40,13 @@ ln(2); delta_log2 = DL_log2 times the mean across donors of each donor's median
 across jointly tested genes of the bin-6 minus bin-1 score separation. The shared
 factor is returned as info['delta_factor']. It is not a gene-specific log fold
 change between two externally defined diagnostic groups.
+
+The function does not filter cells: pass only disease-donor cells. The fixed
+values above are the defaults of keyword-only arguments, which can be changed:
+`n_bins=6` (must be at least 3), `threshold=0.5`, `min_cells_per_state=20`,
+`min_total=3`, `min_samples_nonzero=2` (per-donor fit: total bin count and
+number of nonzero bins), and `min_donors=2` (fitted donors needed for a gene to
+be tested). With the defaults the results are unchanged.
 
 Run `python examples/heldout_de.py` for a small synthetic held-out workflow.
 Synthetic outputs are software checks, not manuscript performance estimates.

@@ -396,6 +396,13 @@ def _fit_population(
     return indices, labels, weights
 
 
+def _logistic_strength(C: float) -> dict[str, float]:
+    """L2 strength argument for LogisticRegression: ``alpha=1/C`` where supported, else ``C``."""
+    if "alpha" in LogisticRegression().get_params():
+        return {"alpha": 1.0 / C}
+    return {"C": C}
+
+
 def _fit_logistic(
     features: np.ndarray,
     labels: np.ndarray,
@@ -406,9 +413,13 @@ def _fit_logistic(
         raise PUError(PUFailureStatus.UNSUPPORTED_CLASS, "logistic fit requires both classes")
     if not np.isfinite(features).all() or not np.isfinite(weights).all():
         raise PUError(PUFailureStatus.NUMERICAL_FAILURE, "logistic inputs are non-finite")
+    # config.pu.logistic.penalty is validated to be "l2" (config.py), which is the
+    # LogisticRegression default; it is not passed because scikit-learn >= 1.10
+    # no longer accepts the ``penalty`` argument. scikit-learn >= 1.10 also
+    # deprecates ``C`` in favour of ``alpha`` = 1 / C (same objective), so the
+    # regularization strength is passed under whichever name this version uses.
     model = LogisticRegression(
-        penalty=config.pu.logistic.penalty,
-        C=config.pu.logistic.C,
+        **_logistic_strength(config.pu.logistic.C),
         solver=config.pu.logistic.solver,
         max_iter=config.pu.logistic.max_iter,
         tol=config.pu.logistic.tol,

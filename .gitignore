@@ -9,3 +9,6 @@ example_output/
 *.h5ad
 *.npz
 .env
+
+# local design notes (not published)
+docs/design/

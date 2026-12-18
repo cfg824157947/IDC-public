@@ -10,10 +10,10 @@ readme = "README.md"
 license = {file = "LICENSE"}
 authors = [{name = "Fengge Chang"}]
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.23", "scipy>=1.11", "pandas>=1.5", "scikit-learn>=1.2", "anndata>=0.9", "threadpoolctl>=3", "PyYAML>=6"]
+dependencies = ["numpy>=1.23", "scipy>=1.11", "pandas>=1.5", "scikit-learn>=1.2", "anndata>=0.9", "threadpoolctl>=3", "PyYAML>=6", "matplotlib>=3.6"]
 
 [project.urls]
-Repository = "https://github.com/cfg824157947/IDC"
+Repository = "https://github.com/cfg824157947/IDC-public"
 
 [project.optional-dependencies]
 test = ["pytest>=7"]

@@ -1,8 +1,10 @@
 # Manuscript implementation and reproduction
 
-The README uses the final presentation name Identification of Disease-associated
-Cells. An older package docstring says Incremental Disease Characterization;
-that historical string is preserved to keep the imported core byte-identical.
+The README and the package docstring use the name Identification of
+Disease-associated Cells. The hashes in `provenance/sources.json` describe the
+files as imported for v0.1.0; files changed since then (for example
+`src/idc/__init__.py`, `src/idc/pu.py` and `tests/helpers.py`) no longer match
+them.
 
 `provenance/sources.json` records original locations and hashes. Those paths are
 provenance only; the installable core does not depend on cluster directories.
@@ -11,7 +13,7 @@ class selector for inspection, not as a portable command: they depend on the
 private analysis workspace. Use `idc.within_donor_dl` for portable execution.
 
 Scientific source families:
-- IDC covariance/projection/PU/scoring: IDC_publish/src/idc.
+- IDC covariance/projection/PU/scoring: the research code used for the manuscript analyses.
 - NB dispersion/LGO helpers: IDC/publication_snapshot/src/idc/within_donor_nb.py.
 - Final donor-specific regression and DL pooling: fig45_gfv2_20261031_v1/scripts/dl_run.py.
 - Real-data fitting gene exclusions: reproduction/gene_filter.py (MT-, cytosolic

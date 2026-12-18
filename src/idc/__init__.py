@@ -1,4 +1,4 @@
-"""Core Incremental Disease Characterization (IDC) package."""
+"""IDC (Identification of Disease-associated Cells) package."""
 
 from .api import IDCAPIError, fit_idc, transform_cells
 from .association import AssociationError, AssociationFit, fit_association
@@ -50,6 +50,10 @@ from .pu import (
     fit_pu_initialization,
     predict_pu,
 )
+from . import get, pl, tl
+from .model import IDCModel, _package_version, load, save
+
+__version__ = _package_version()
 
 __all__ = [
     "AssociationError",
@@ -101,4 +105,10 @@ __all__ = [
     "save_compact_state",
     "transform_projection",
     "transform_cells",
+    "tl",
+    "get",
+    "pl",
+    "save",
+    "load",
+    "IDCModel",
 ]

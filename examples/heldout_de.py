@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from threadpoolctl import threadpool_limits
-from quickstart import synthetic_data, configuration, fit
+from quickstart_lowlevel import synthetic_data, configuration, fit
 from idc import compact_state_from_fits, predict_compact_state
 from idc.within_donor_nb import LeaveGeneOutScores
 from idc.within_donor_dl import within_donor_test
