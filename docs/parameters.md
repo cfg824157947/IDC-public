@@ -11,7 +11,7 @@ analysis records do not state a value.
 | Parameter | Meaning | Package default | Manuscript simulation | Manuscript real data |
 |---|---|---|---|---|
 | `mode`, `n_splits` | How held-out scores are made: one fold per donor (`"lodo"`), `GroupKFold` by donor (`"kfold"`), or none (`"full"`) | `"lodo"`; `n_splits=5` (kfold only) | `"kfold"`, 5 folds | `"lodo"` |
-| `config.method.n_components` | Number of eigenvectors (IDC axes) | 2 (low-level: 2) | 2 | 2 |
+| `config.method.n_components` | Number of eigenvectors (IDC axes), those of the largest eigenvalues | 2 (low-level: 2) | 2 | 2 |
 | `normalize` (low-level: `data.expression_source`, `data.upstream_transform`) | Scale of the expression given to the model | `"none"` (raw counts). Low-level: no default, must be set | log1p(CP10k), computed before IDC and passed with an identity transform | raw counts (identity) |
 | `exclude_genes` (low-level: no gene exclusion) | Genes left out of fitting (regular expression or list). They remain testable in the within-donor test | `^(MT-.*\|RP[LS]\d+[ALXY]{0,2}\d*)$`. Low-level: none. `RPLP0/1/2` and `RPSA` do not match and are kept | not recorded | `^(MT-.*\|RP[LS]\d+[ALXY]{0,2}\d*)$` (`RPLP0/1/2`, `RPSA` kept) |
 | `min_cpm` | Keep genes whose mean donor-pseudobulk CPM over the training donors is greater than this value | 1.0 (computed per fold). Low-level: no CPM filter | not recorded | 1 (per fold, training donors) |
@@ -19,6 +19,15 @@ analysis records do not state a value.
 | `config.pu.logistic.*` | PU logistic regression | L2 penalty, `C=1.0`, `solver="lbfgs"`, `max_iter=2000`, `tol=1e-4`; donor-balanced, equal-class sample weights. Only L2 and lbfgs are accepted | same | same |
 | `pu_support` (`config.pu.support.*`) | PU support conditions; a cell type (or any fold) that fails them is skipped | `minimum_donors_per_class=3`, `minimum_cells_per_donor=10`, `minimum_cells_per_class=20`, `minimum_positives_per_case_donor=5` | 3 / 10 / 20 / 5 | 3 / 10 / 20 / 5 |
 | Minimum cells per donor | Donors with fewer cells than `pu_support["minimum_cells_per_donor"]` are left out of PU training (they are still scored); there is no separate argument | 10 | not recorded | 10 in the prefrontal cortex data; not recorded for the islet data |
+
+`n_jobs` (default 1: fits run one after another, each using all cores) and
+`verbose` (default `True`: progress lines) do not change the results beyond
+floating-point rounding; see [api.md](api.md#run-time-and-memory).
+
+Rough time with `n_jobs=1` on a 12-core desktop computer: 25 s per fit and 5.6 min
+for LODO with 12 donors (22,596 cells, 11,587 genes). Only the eigenvectors that
+are used are computed; with fewer than 500 genes or close eigenvalues the full
+decomposition is used instead, see [api.md](api.md#eigendecomposition).
 
 With `mode="lodo"`, every fold must meet `minimum_donors_per_class` among its
 training donors, so the default needs at least 4 case and 4 control donors per

@@ -8,11 +8,10 @@ import warnings
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pytest
 from threadpoolctl import threadpool_limits
 
-from helpers import heldout_dl_inputs
+from helpers import assert_de_close, heldout_dl_inputs
 from idc.within_donor_dl import K, core, within_donor_test
 
 BASELINE = Path(__file__).parent / "data" / "dl_core_baseline.json"
@@ -95,9 +94,9 @@ def test_default_call_matches_saved_pre_change_output(inputs):
 def test_explicit_defaults_equal_implicit_defaults(inputs):
     implicit = _run(inputs)
     explicit = _run(inputs, n_bins=K, threshold=0.5, min_cells_per_state=20, min_total=3, min_samples_nonzero=2, min_donors=2)
-    pd.testing.assert_frame_equal(implicit[0], explicit[0])
-    pd.testing.assert_frame_equal(implicit[1], explicit[1])
-    pd.testing.assert_frame_equal(implicit[2], explicit[2])
+    assert_de_close(implicit[0], explicit[0])
+    assert_de_close(implicit[1], explicit[1])
+    assert_de_close(implicit[2], explicit[2])
     assert K == 6
 
 

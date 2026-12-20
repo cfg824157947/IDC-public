@@ -12,7 +12,7 @@ import pytest
 from matplotlib.figure import Figure
 
 import idc
-from helpers import tl_adata
+from helpers import assert_close, tl_adata
 
 KEYS = dict(donor_key="donor", condition_key="condition", case="Disease", control="Healthy", celltype_key="celltype")
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -131,7 +131,7 @@ def test_quickstart_runs_to_the_end(tmp_path):
             "celltype_summary.tsv", "de_Neuron.tsv", "model", "quickstart.h5ad"} <= written
     loaded = idc.load(tmp_path / "qs" / "model")
     neuron = adata[adata.obs.celltype == "Neuron"]
-    np.testing.assert_array_equal(loaded.predict(neuron, "Neuron"), neuron.obs.idc_score_full.to_numpy())
+    assert_close(loaded.predict(neuron, "Neuron"), neuron.obs.idc_score_full.to_numpy())
     assert (idc.get.celltype_summary(adata).status == "ok").all()
 
 

@@ -36,7 +36,7 @@ python -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -e '.[test]'
-python -m pytest            # optional: run the test suite (about 10 seconds)
+python -m pytest            # optional: run the test suite (about 30 seconds)
 ```
 
 The distribution name is `idc-singlecell`; import it as `idc`. This is a local
@@ -62,7 +62,8 @@ and saving the model.
 
 Run time: about 5 seconds on a desktop computer (measured 4–6 s).
 
-Expected output. The script prints the cell-type summary:
+Expected output. After progress lines (on standard error), the script prints the
+cell-type summary:
 
 ```
 celltype status  auroc    mwu_p

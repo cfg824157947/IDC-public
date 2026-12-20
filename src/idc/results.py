@@ -56,7 +56,7 @@ class IDCFit:
 
 def build_provenance(
     data: Any, config, *, sample_ids, gene_names, execution_mode: str = "dense",
-    stage_runtime_seconds: dict[str, float] | None = None,
+    stage_runtime_seconds: dict[str, float] | None = None, eigen_solver: dict[str, object] | None = None,
 ) -> Provenance:
     """Capture available provenance without depending on notebook globals."""
 
@@ -109,6 +109,8 @@ def build_provenance(
     execution["execution_config_sha256"] = canonical_config_hash(execution_configuration)
     if stage_runtime_seconds is not None:
         execution["stage_runtime_seconds"] = dict(stage_runtime_seconds)
+    if eigen_solver is not None:
+        execution["eigen_solver"] = dict(eigen_solver)
     return Provenance(
         resolved_config=resolved,
         configuration_sha256=canonical_config_hash(resolved),

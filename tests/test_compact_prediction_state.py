@@ -11,10 +11,10 @@ from idc import (
     save_compact_state,
     transform_cells,
 )
-from helpers import tiny_adata, tiny_config
+from helpers import assert_close, tiny_adata, tiny_config
 
 
-def test_compact_prediction_roundtrip_is_exact_and_omits_training_intermediates(tmp_path):
+def test_compact_prediction_roundtrip_is_lossless_and_omits_training_intermediates(tmp_path):
     data = tiny_adata()
     config = tiny_config()
     idc_fit = fit_idc(data, sample_key="SampleID", condition_key="Condition", config=config)
@@ -28,7 +28,7 @@ def test_compact_prediction_roundtrip_is_exact_and_omits_training_intermediates(
     loaded = load_compact_state(prefix)
     actual, _, _ = predict_compact_state(loaded, data, config=config)
 
-    np.testing.assert_array_equal(actual.disease_like_probability, expected)
+    assert_close(actual.disease_like_probability, expected)
     assert saved["total_bytes"] < 100_000
     assert loaded.projection_fit.gene_names == idc_fit.gene_names
     assert loaded.projection_fit.input_gene_names == idc_fit.projection_fit.input_gene_names

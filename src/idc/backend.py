@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 import numpy as np
@@ -98,6 +99,75 @@ def symmetric_eigh(matrix: np.ndarray, *, config: IDCConfig):
         raise BackendError("CUDA out of memory during symmetric eigendecomposition") from exc
     except RuntimeError as exc:
         raise BackendError(f"CUDA symmetric eigendecomposition failed: {exc}") from exc
+
+
+# Partial eigendecomposition (CPU): used for matrices of at least this many genes. Below it ``eigh`` takes a few
+# hundredths of a second at most.
+PARTIAL_EIGEN_MIN_GENES = 500
+# ``eigh`` is used when a selected eigenvalue is closer than this to the next one, relative to the Frobenius norm of the
+# matrix. Rounding errors in an eigenvector grow as 1 / gap; at this gap the two solvers still agree to about 1e-14.
+PARTIAL_EIGEN_MIN_GAP = 1.0e-3
+_PARTIAL_EIGEN_RESTARTS = 100
+_PARTIAL_EIGEN_RESIDUAL = 1.0e-12
+
+
+def leading_eigenpairs(matrix: np.ndarray, k: int, *, config: IDCConfig):
+    """The ``k`` algebraically largest eigenvalues (descending), their eigenvectors, and a record of the solver.
+
+    On the CPU, Lanczos iterations (``scipy.sparse.linalg.eigsh``, ``which="LA"``, tolerance 0, fixed start vector)
+    compute only these pairs. The full ``symmetric_eigh`` is used instead for small matrices, when eigenvalues are too
+    close, and when the iterations do not converge; the record's ``reason`` then says which. Eigenvector signs are
+    arbitrary in both cases; the caller fixes them.
+    """
+    if resolve_device(config) is not None:
+        record = {"method": "eigh", "reason": "gpu_backend", "relative_gap": None}
+    elif matrix.shape[0] < max(PARTIAL_EIGEN_MIN_GENES, 50 * k):
+        record = {"method": "eigh", "reason": "few_genes", "relative_gap": None}
+    else:
+        values, vectors, record = _partial_eigenpairs(matrix, k)
+        if record["method"] == "eigsh":
+            return values, vectors, record
+    values_all, vectors_all = symmetric_eigh(matrix, config=config)
+    selected = np.argsort(values_all, kind="stable")[::-1][:k]
+    return values_all[selected], vectors_all[:, selected].copy(), record
+
+
+def _partial_eigenpairs(matrix: np.ndarray, k: int):
+    """``eigsh`` result, or ``(None, None, record)`` with the reason why the full solver is needed."""
+    from scipy.sparse.linalg import ArpackError, LinearOperator, eigsh
+
+    def full_solver(reason, gap=None):
+        return None, None, {"method": "eigh", "reason": reason, "relative_gap": gap}
+
+    n = matrix.shape[0]
+    norm = float(np.linalg.norm(matrix))
+    if not np.isfinite(norm) or norm == 0.0:
+        return full_solver("zero_or_nonfinite_matrix")
+
+    def largest(operator, count, tol, seed):
+        options = {"rng": np.random.default_rng(seed)} if "rng" in inspect.signature(eigsh).parameters else {}
+        return eigsh(operator, k=count, which="LA", tol=tol, ncv=max(40, 4 * count), maxiter=_PARTIAL_EIGEN_RESTARTS,
+                     v0=np.random.default_rng(seed).standard_normal(n), **options)
+
+    try:
+        values, vectors = largest(matrix, k, 0, 0)
+        order = np.argsort(values, kind="stable")[::-1]
+        values, vectors = values[order], vectors[:, order]
+        # The next eigenvalue, from the matrix with the selected pairs moved to the bottom of the spectrum and shifted
+        # to be nonnegative. Starting again from another vector also finds a repeated eigenvalue, which a single
+        # Lanczos run can miss. A value accurate to a tenth of the minimum gap is enough.
+        rest = LinearOperator((n, n), dtype=np.float64, matvec=lambda x: (
+            matrix @ x + norm * x - vectors @ ((values + norm) * (vectors.T @ x))))
+        following = largest(rest, 1, PARTIAL_EIGEN_MIN_GAP / 10, 1)[0][0] - norm
+    except ArpackError:  # includes ArpackNoConvergence
+        return full_solver("not_converged")
+    if not np.isfinite(vectors).all() or np.max(
+            np.linalg.norm(matrix @ vectors - vectors * values, axis=0)) > _PARTIAL_EIGEN_RESIDUAL * norm:
+        return full_solver("not_converged")
+    gap = float(np.min(-np.diff(np.append(values, following))) / norm)
+    if gap < PARTIAL_EIGEN_MIN_GAP:
+        return full_solver("close_eigenvalues", gap)
+    return values, vectors, {"method": "eigsh", "reason": None, "relative_gap": gap}
 
 
 def condition_contrast(sample_matrices, sample_conditions, control_label, case_label, *, config):

@@ -12,7 +12,7 @@ idc.tl.fit(adata, *, donor_key, condition_key, case, control, celltype_key,
            celltypes=None, normalize="none", exclude_genes=DEFAULT_EXCLUDE,
            min_cpm=1.0, layer="counts", mode="lodo", n_splits=5,
            pu_max_iter=None, pu_support=None, config=None, n_jobs=1,
-           return_model=False, copy=False)
+           return_model=False, copy=False, verbose=True)
 ```
 
 Fits one model per cell type and writes held-out cell scores.
@@ -30,8 +30,9 @@ Fits one model per cell type and writes held-out cell scores.
 | `mode`, `n_splits` | `"lodo"`, `5` | `"lodo"`: one fold per case/control donor (ordered by donor ID). `"kfold"`: `GroupKFold(n_splits)` over case/control cells grouped by donor, no shuffling. `"full"`: no folds. |
 | `pu_max_iter`, `pu_support` | `None` | Override `config.pu.max_iter` and keys of `config.pu.support`. |
 | `config` | `None` | `IDCConfig` or mapping for `IDCConfig.from_mapping`. Its `data` section is set by `fit`; values that are also given by individual arguments are overridden by them with a warning. |
-| `n_jobs` | `1` | Threads used for the folds of a cell type. |
+| `n_jobs` | `1` | Number of fits (folds and full model) of a cell type that run at the same time, in threads. Little faster than 1 and needs more memory; see [Run time and memory](#run-time-and-memory). Results agree up to floating-point rounding. |
 | `return_model`, `copy` | `False` | Return the `IDCModel`, and/or write into a copy. |
+| `verbose` | `True` | Log one line per finished fit; see [Progress messages](#progress-messages). |
 
 Returns `None`; the copy if `copy=True`; the model if `return_model=True`;
 `(copy, model)` if both.
@@ -68,7 +69,7 @@ Writes:
 idc.tl.within_donor_test(adata, model, *, celltype, score=None, test_genes=None,
                          n_bins=6, threshold=0.5, min_cells_per_state=20,
                          min_total=3, min_samples_nonzero=2, min_donors=2,
-                         layer="counts", copy=False)
+                         layer="counts", copy=False, verbose=True)
 ```
 
 Within-donor differential expression along the IDC score for one cell type,
@@ -82,6 +83,7 @@ using the case-donor cells only (see [within_donor_test.md](within_donor_test.md
 | `test_genes` | `None` | Default: genes whose mean donor-pseudobulk CPM over the case and control donors of the cell type is greater than the `min_cpm` of `fit`. `exclude_genes` is not applied. |
 | `n_bins`, `threshold`, `min_cells_per_state`, `min_total`, `min_samples_nonzero`, `min_donors` | 6, 0.5, 20, 3, 2, 2 | Conditions of the low-level test; see [parameters.md](parameters.md). |
 | `layer`, `copy` | `"counts"`, `False` | Raw-count layer; write into a copy and return it. |
+| `verbose` | `True` | Log the progress; see [Progress messages](#progress-messages). |
 
 Writes `uns["idc"]["de"]` (`celltype, gene, DL_log2, DL_SE_log2, DL_z, DL_p,
 DL_BH, delta_log2, n_donors_fit, I2, tested, v2_log2FC, v2_BH`),
@@ -91,6 +93,88 @@ used and `score_mode`, the model behind each donor's leave-gene-out scores, the
 test conditions, the number of test genes, and auxiliary-model information).
 Rerunning a cell type replaces its rows. Errors of the low-level test are
 re-raised with the same type and the cell type in the message.
+
+## Progress messages
+
+With `verbose=True` (default) `idc.tl.fit` logs one line when each fit finishes,
+also with `n_jobs > 1`, and `idc.tl.within_donor_test` one line per donor:
+
+```
+Beta: 22596 cells, 12 case/control donors; 13 fits (full model + 12 folds), n_jobs=1
+Beta: fit 1/13 (full model) done in 23.4 s
+Beta: fit 2/13 (held-out donor case1) done in 23.1 s
+```
+
+`k/13` counts finished fits; it is not the fold number in `obs["idc_fold"]`. The
+lines are `INFO` records of the `logging` logger `"idc"`. If logging is not
+configured they go to `sys.stderr`; otherwise your handlers receive them.
+`verbose=False` turns them off; warnings about skipped cell types remain.
+
+## Run time and memory
+
+With G fitted genes, most of the time of a fit goes into the gene covariances
+(grows as cells × G²). LODO runs one fit per case/control donor plus the full
+model, for each cell type. Measured on synthetic data (6 + 6 donors) on a 12-core
+(24-thread) desktop computer with OpenBLAS:
+
+| Data | Step | Time | Peak memory |
+|---|---|---|---|
+| 22,596 cells, 11,587 genes | one fit | 25 s (covariances 74%, eigenvectors 12%) | 8.3 GB |
+| same | LODO, 13 fits, `n_jobs=1` | 5.6 min | 8.3 GB |
+| same | `within_donor_test` (6 case donors) | 21 s | |
+| 4,800 cells, about 2,800 genes | LODO, 13 fits, `n_jobs=1` | 14 s | 0.8 GB |
+| same | `n_jobs=4` | 12 s; 11 s with 6 BLAS threads | 2.1 GB |
+| same | `n_jobs=8` | 12 s; 13 s with 3 BLAS threads | 3.4 GB |
+
+A fit that needs the full [eigendecomposition](#eigendecomposition) takes about
+100 s longer at the larger size, and more memory (11.6 GB).
+
+The linear algebra of a single fit already uses all cores, so `n_jobs > 1` helped
+little here. Each parallel fit needs its own working memory, about `60 * G**2`
+bytes (8 GB for 11,600 genes; `80 * G**2` with the full eigendecomposition).
+If you try `n_jobs > 1`, divide the cores among the fits by limiting the BLAS
+threads:
+
+```python
+from threadpoolctl import threadpool_limits
+
+with threadpool_limits(limits=4):      # 16 cores / n_jobs=4
+    idc.tl.fit(adata, ..., n_jobs=4)
+```
+
+`python benchmarks/bench_fit.py stages` and `python benchmarks/bench_fit.py lodo`
+repeat these measurements on your computer (`--help` lists the sizes).
+
+### Eigendecomposition
+
+Only the `n_components` (2) algebraically largest eigenvalues of the G × G contrast
+matrix and their eigenvectors are used, so from 500 genes on only these are
+computed (`scipy.sparse.linalg.eigsh`, `which="LA"`, `tol=0`, fixed start vector).
+The sign of each eigenvector is fixed by making its largest-magnitude loading
+positive. The full decomposition (`numpy.linalg.eigh`) is used instead when
+
+- the matrix has fewer than 500 genes (`reason`: `"few_genes"`);
+- a selected eigenvalue and the next one differ by less than 10⁻³ of the
+  Frobenius norm of the matrix (`"close_eigenvalues"`), because close eigenvalues
+  amplify rounding errors in the eigenvectors;
+- the iterations do not converge (`"not_converged"`), or the matrix is zero or
+  not finite (`"zero_or_nonfinite_matrix"`);
+- the low-level functions run on a GPU (`"gpu_backend"`).
+
+Both give the same loadings and scores up to rounding. Every fitted state
+records the method, the reason and the relative gap, also after `idc.save`:
+
+```python
+model.celltypes["Beta"].full.provenance["execution"]["eigen_solver"]
+# {'method': 'eigsh', 'reason': None, 'relative_gap': 0.104}
+```
+
+`model.celltypes["Beta"].folds[k]` holds the state of fold `k`. Models saved by
+earlier versions can be loaded; they have no such record.
+
+The dispersion fits of the within-donor test stop at a fixed step size, so
+rounding differences in the scores (another number of BLAS threads, another BLAS
+library) can change the DE values of a few genes by a relative 10⁻⁷ to 10⁻⁶.
 
 ## `idc.get`
 
@@ -141,6 +225,28 @@ by direction; the `n_label` most significant genes are named.
 idc.pl.gene_contributions(adata, celltype, n_top=20, *, save=None)
 ```
 Horizontal bars of the largest gene contribution scores.
+
+## `idc.datasets.make_toy`
+
+```python
+idc.datasets.make_toy(*, n_donors_case=8, n_donors_control=8, n_cells_per_donor=300, n_genes=1000,
+                      cell_types=("Beta", "Alpha"), affected_cell_type="Beta", de_fraction=0.05,
+                      de_log2fc=1.5, affected_fraction=(0.1, 0.9), mean_shape=0.6, mean_scale=1.5,
+                      celltype_log_sd=0.5, donor_log_sd=0.2, library_log_sd=0.3, nb_size=5.0,
+                      case="case", control="control", seed=0)
+```
+
+A small synthetic case-control data set for tutorials and tests, drawn from random numbers only (no
+downloads, no external parameters). Gene means are Gamma-distributed, with a log-normal factor per cell type
+and gene and a log-normal batch factor per donor and gene applied to all cells of the donor; counts are
+negative binomial. In `affected_cell_type` of each case donor, a fraction `U(*affected_fraction)` of the
+cells is affected: the DE genes (`de_fraction`, half up, half down) change by `2**de_log2fc`. The other cell
+types carry no disease effect and serve as negative controls. The same arguments and `seed` give identical
+data. Results on toy data are software checks, not performance estimates.
+
+Returns an AnnData with integer counts (CSR, int32) in `X` and `layers["counts"]`; `obs`: `donor`,
+`condition`, `cell_type` and the truth `affected` (bool); `var` (genes `Gene0001`, ...): the truth `de`
+(bool) and `de_direction` (+1, -1, 0); `uns["toy"]`: the arguments and each case donor's affected fraction.
 
 ## `idc.save` / `idc.load`
 

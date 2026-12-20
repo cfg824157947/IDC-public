@@ -162,6 +162,7 @@ def fit_idc(
             gene_names=projection.gene_names,
             execution_mode=execution_mode,
             stage_runtime_seconds=stage_runtime,
+            eigen_solver=association.eigen_solver,
         ),
         execution_mode=execution_mode,
     )

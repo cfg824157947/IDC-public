@@ -7,9 +7,10 @@ Only composes the low-level functions (``fit_idc``, ``transform_cells``, ``fit_p
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import re
+import time
 from typing import Any, Literal, Sequence
 import warnings
 
@@ -18,6 +19,7 @@ import pandas as pd
 import scipy.sparse as sp
 from scipy import stats
 
+from ._progress import StepCounter, duration, progress_logging
 from .api import IDCAPIError, fit_idc, transform_cells
 from .association import AssociationError
 from .compact_state import compact_state_from_fits
@@ -56,7 +58,8 @@ def fit(adata, *, donor_key: str, condition_key: str, case: str, control: str, c
         exclude_genes: str | Sequence[str] | None = DEFAULT_EXCLUDE, min_cpm: float | None = 1.0,
         layer: str = "counts", mode: Literal["lodo", "kfold", "full"] = "lodo", n_splits: int = 5,
         pu_max_iter: int | None = None, pu_support: dict[str, int] | None = None,
-        config: IDCConfig | dict | None = None, n_jobs: int = 1, return_model: bool = False, copy: bool = False):
+        config: IDCConfig | dict | None = None, n_jobs: int = 1, return_model: bool = False, copy: bool = False,
+        verbose: bool = True):
     """Fit IDC per cell type and write donor-held-out cell scores, embeddings and gene loadings into ``adata``.
 
     Parameters
@@ -97,7 +100,12 @@ def fit(adata, *, donor_key: str, condition_key: str, case: str, control: str, c
         ``IDCConfig`` or mapping for ``IDCConfig.from_mapping``. The ``data`` section is set by this function; values
         also given through individual arguments are overridden by them with a warning.
     n_jobs
-        Number of threads used to fit the folds of a cell type.
+        Number of fits (folds and full model) of a cell type run at the same time, in threads. One fit already uses
+        all cores through BLAS, so values above 1 rarely help; each parallel fit needs about ``60 * n_genes**2`` bytes.
+        Limit the BLAS threads (``threadpoolctl.threadpool_limits``) to cores / ``n_jobs`` when using more than 1.
+    verbose
+        Log one line per finished fit (``INFO``, logger ``"idc"``). Without a logging configuration the lines go to
+        ``sys.stderr``. ``False``: no progress lines (warnings are still issued).
     return_model, copy
         Return the fitted :class:`idc.model.IDCModel` (for ``idc.save``) and/or write into a copy of ``adata``.
 
@@ -119,7 +127,7 @@ def fit(adata, *, donor_key: str, condition_key: str, case: str, control: str, c
                   normalize=normalize, exclude_genes=exclude_genes if exclude_genes is None or isinstance(exclude_genes, str)
                   else [str(g) for g in exclude_genes], min_cpm=min_cpm, layer=layer, mode=mode, n_splits=n_splits,
                   pu_max_iter=pu_max_iter, pu_support=None if pu_support is None else dict(pu_support),
-                  config=_config_record(config), n_jobs=n_jobs, return_model=return_model, copy=copy)
+                  config=_config_record(config), n_jobs=n_jobs, return_model=return_model, copy=copy, verbose=verbose)
     _check_arguments(adata, params)
     cfg = _resolve_config(config, params)
     target = adata.copy() if copy else adata
@@ -161,8 +169,9 @@ def fit(adata, *, donor_key: str, condition_key: str, case: str, control: str, c
                    n_donors_control=len(set(donors[conds == str(control)])),
                    n_donors_heldout_condition=len(set(donors[~labelled])), n_cells=int(len(rows)), score_mode=mode)
         try:
-            result = _fit_celltype(name, counts[rows], donors, conds, labelled, genes_all, excluded, adata.obs_names[rows],
-                                   cfg, params, n_jobs)
+            with progress_logging(verbose) as log:
+                result = _fit_celltype(name, counts[rows], donors, conds, labelled, genes_all, excluded,
+                                       adata.obs_names[rows], cfg, params, n_jobs, log)
         except _FitFailure as failure:
             warnings.warn(f"IDC: cell type {name!r} skipped: {failure.reason}", stacklevel=2)
             summary_rows.append({**row, "status": "failed", "reason": failure.reason, "n_genes": 0,
@@ -217,7 +226,8 @@ def fit(adata, *, donor_key: str, condition_key: str, case: str, control: str, c
 
 
 # ------------------------------------------------------------------------------------------------------ per cell type
-def _fit_celltype(name, counts, donors, conds, labelled, genes_all, excluded, cell_names, cfg, params, n_jobs):
+def _fit_celltype(name, counts, donors, conds, labelled, genes_all, excluded, cell_names, cfg, params, n_jobs, log):
+    start = time.perf_counter()
     mode = params["mode"]
     keys = (params["donor_key"], params["condition_key"])
     for label in ("case", "control"):
@@ -227,15 +237,26 @@ def _fit_celltype(name, counts, donors, conds, labelled, genes_all, excluded, ce
     lab_rows = np.flatnonzero(labelled)
     folds = _make_folds(donors, lab_rows, mode, params["n_splits"])
 
-    def train(train_rows):
-        return _train(counts, norm, donors, conds, train_rows, genes_all, excluded, cell_names, cfg, params)
-
     jobs = [("full", lab_rows)] + [(f, np.setdiff1d(lab_rows, held)) for f, held in folds.items()]
+    plural = "" if len(jobs) == 1 else "s"
+    log(f"{name}: {len(donors)} cells, {len(set(donors[lab_rows]))} case/control donors; {len(jobs)} fit{plural} "
+        f"(full model{f' + {len(folds)} folds' if folds else ''}), n_jobs={n_jobs}")
+    counter = StepCounter(log, name, "fit", len(jobs))
+
+    def run(job):
+        fold, train_rows = job
+        fit_start = time.perf_counter()
+        outcome = _attempt(lambda rows: _train(counts, norm, donors, conds, rows, genes_all, excluded, cell_names, cfg,
+                                               params), train_rows)
+        counter.finished("full model" if fold == "full" else _held_out_label(donors[folds[fold]]), fit_start,
+                         "failed" if isinstance(outcome, _FitFailure) else "done")
+        return outcome
+
     if n_jobs > 1 and len(jobs) > 1:
         with ThreadPoolExecutor(max_workers=n_jobs) as pool:
-            outcomes = list(pool.map(lambda job: _attempt(train, job[1]), jobs))
+            outcomes = list(pool.map(run, jobs))
     else:
-        outcomes = [_attempt(train, job[1]) for job in jobs]
+        outcomes = [run(job) for job in jobs]
     failures = [(f, o) for (f, _), o in zip(jobs, outcomes) if isinstance(o, _FitFailure)]
     if failures:
         reason = "; ".join(f"{'full model' if f == 'full' else f'fold {f}'}: {o.reason}" for f, o in failures)
@@ -267,12 +288,29 @@ def _fit_celltype(name, counts, donors, conds, labelled, genes_all, excluded, ce
     model = CelltypeModel(celltype=str(name), full=compact_state_from_fits(full.idc_fit, full.pu_fit),
                           folds={f: compact_state_from_fits(trained[f].idc_fit, trained[f].pu_fit) for f in folds},
                           fold_donors={f: tuple(sorted(set(donors[held]))) for f, held in folds.items()})
+    log(f"{name}: finished in {duration(time.perf_counter() - start)}")
     return {"score": score, "score_full": score_full, "fold_of_cell": fold_of_cell,
             "embedding": np.asarray(full_scores.cell_score, dtype=np.float64),
             "genes": list(full.idc_fit.gene_names), "theta": np.asarray(full.idc_fit.gene_theta, dtype=np.float64),
             "contribution": gene_scores.component_magnitude_gene_score,
             "pu_status": full.pu_fit.status.value, "fold_donors": model.fold_donors,
             "model": model}
+
+
+def _held_out_label(held_donors) -> str:
+    names = sorted(set(held_donors))
+    shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+    return f"held-out donor{'' if len(names) == 1 else 's'} {shown}"
+
+
+def _without_gene_matrices(idc_fit):
+    """Drop the dense genes x genes matrices (three per fit); nothing after training reads them.
+
+    Keeping them for every fold needs 24 * n_genes**2 bytes per fit, e.g. 3 GB for 11,500 genes.
+    """
+    empty = np.empty((0, 0))
+    association = replace(idc_fit.association_fit, control_association=empty, case_association=empty, contrast=empty)
+    return replace(idc_fit, association_fit=association)
 
 
 def _attempt(train, rows):
@@ -294,6 +332,7 @@ def _train(counts, norm, donors, conds, rows, genes_all, excluded, cell_names, c
     try:
         idc_fit = fit_idc(data, sample_key=params["donor_key"], condition_key=params["condition_key"], config=cfg,
                           execution_mode=EXECUTION_MODE)
+        idc_fit = _without_gene_matrices(idc_fit)
         scores = transform_cells(idc_fit, data, config=cfg)
         pu_fit = fit_pu(scores, sample_key=params["donor_key"], condition_key=params["condition_key"], config=cfg)
     except _LOW_LEVEL_ERRORS as exc:
@@ -512,7 +551,8 @@ _MODEL_KEYS = ("donor_key", "condition_key", "case", "control", "celltype_key", 
 def within_donor_test(adata, model: IDCModel, *, celltype: str, score: Literal["heldout", "full"] | None = None,
                       test_genes: Sequence[str] | None = None, n_bins: int = 6, threshold: float = 0.5,
                       min_cells_per_state: int = 20, min_total: int = 3, min_samples_nonzero: int = 2,
-                      min_donors: int = 2, layer: str = "counts", copy: bool = False):
+                      min_donors: int = 2, layer: str = "counts", copy: bool = False,
+                      verbose: bool = True):
     """Within-donor DE along the IDC score for one cell type (final manuscript DL test), from ``idc.tl.fit`` output.
 
     Only the cells of ``celltype`` from case donors are tested; control donors and donors of other conditions are not
@@ -534,6 +574,8 @@ def within_donor_test(adata, model: IDCModel, *, celltype: str, score: Literal["
 
     The DL conditions (``n_bins``, ``threshold``, ``min_cells_per_state``, ``min_total``, ``min_samples_nonzero``,
     ``min_donors``) are passed to :func:`idc.within_donor_dl.within_donor_test`; see its docstring.
+
+    ``verbose=True`` logs the progress (``INFO``, logger ``"idc"``; see :func:`fit`); ``False``: no progress lines.
 
     Writes ``uns["idc"]["de"]`` (one row per gene), ``["de_donor"]`` (gene x donor: ``log2_effect``, ``score_range``)
     and ``["de_info"][celltype]`` (donors, delta factor, the arguments used, auxiliary model info). Rows of the same
@@ -601,33 +643,42 @@ def within_donor_test(adata, model: IDCModel, *, celltype: str, score: Literal["
     fold_of = {d: f for f, held in ct_model.fold_donors.items() for d in held}
     sub = adata[case_rows]
     lg, source = {}, {}
-    for d in sorted(set(donor)):
-        if use_full:
-            fold = "full"
-        elif d in fold_of:
-            fold = fold_of[d]
-        else:
-            raise ValueError(f"case donor {d!r} is in no fold of the model")
-        rows = np.flatnonzero(donor == d)
-        inputs = model.model_input(sub[rows], celltype, fold)
-        lg[d] = LeaveGeneOutScores.from_compact_state(ct_model.state(fold), inputs.X, list(inputs.var_names), genes)
-        if not np.allclose(lg[d].full, cell_score[rows], rtol=0, atol=1e-10):
-            raise ValueError(f"LGO scores of donor {d!r} do not reproduce obs[{score_col!r}]; "
-                             "is this the model returned by the idc.tl.fit call that wrote adata?")
-        source[d] = fold
+    with progress_logging(verbose) as log:
+        log(f"{celltype}: within-donor test of {len(genes)} genes in {len(case_rows)} cells of {len(set(donor))} "
+            "case donors")
+        case_donors = sorted(set(donor))
+        counter = StepCounter(log, celltype, "leave-gene-out scores", len(case_donors))
+        for d in case_donors:
+            step_start = time.perf_counter()
+            if use_full:
+                fold = "full"
+            elif d in fold_of:
+                fold = fold_of[d]
+            else:
+                raise ValueError(f"case donor {d!r} is in no fold of the model")
+            rows = np.flatnonzero(donor == d)
+            inputs = model.model_input(sub[rows], celltype, fold)
+            lg[d] = LeaveGeneOutScores.from_compact_state(ct_model.state(fold), inputs.X, list(inputs.var_names), genes)
+            if not np.allclose(lg[d].full, cell_score[rows], rtol=0, atol=1e-10):
+                raise ValueError(f"LGO scores of donor {d!r} do not reproduce obs[{score_col!r}]; "
+                                 "is this the model returned by the idc.tl.fit call that wrote adata?")
+            source[d] = fold
+            counter.finished(f"donor {d}", step_start)
 
-    try:  # genes without enough fitted donors give NaN through 0/0 in the low-level pooling; not an error
-        with np.errstate(divide="ignore", invalid="ignore"):
-            table, slopes, ranges, info = _dl_test(C, donor, cell_score, genes, lg, n_bins=n_bins, threshold=threshold,
-                                                   min_cells_per_state=min_cells_per_state, min_total=min_total,
-                                                   min_samples_nonzero=min_samples_nonzero, min_donors=min_donors)
-    except Exception as exc:  # re-raised with context, same type
-        try:
-            wrapped = type(exc)(f"within-donor test for cell type {celltype!r} failed ({len(set(donor))} case donors, "
-                                f"threshold={threshold}, min_cells_per_state={min_cells_per_state}): {exc}")
-        except Exception:
-            raise exc
-        raise wrapped from exc
+        step_start = time.perf_counter()
+        try:  # genes without enough fitted donors give NaN through 0/0 in the low-level pooling; not an error
+            with np.errstate(divide="ignore", invalid="ignore"):
+                table, slopes, ranges, info = _dl_test(C, donor, cell_score, genes, lg, n_bins=n_bins, threshold=threshold,
+                                                       min_cells_per_state=min_cells_per_state, min_total=min_total,
+                                                       min_samples_nonzero=min_samples_nonzero, min_donors=min_donors)
+        except Exception as exc:  # re-raised with context, same type
+            try:
+                wrapped = type(exc)(f"within-donor test for cell type {celltype!r} failed ({len(set(donor))} case donors, "
+                                    f"threshold={threshold}, min_cells_per_state={min_cells_per_state}): {exc}")
+            except Exception:
+                raise exc
+            raise wrapped from exc
+        log(f"{celltype}: DL test done in {duration(time.perf_counter() - step_start)}")
 
     target = adata.copy() if copy else adata
     store = target.uns["idc"]

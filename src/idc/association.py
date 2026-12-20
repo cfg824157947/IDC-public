@@ -11,7 +11,7 @@ from scipy import sparse
 from scipy.linalg.blas import dgemm
 
 from .config import IDCConfig
-from .backend import BackendError, condition_contrast, sample_association, symmetric_eigh
+from .backend import BackendError, condition_contrast, leading_eigenpairs, sample_association
 
 
 class AssociationError(ValueError):
@@ -35,6 +35,28 @@ class AssociationFit:
     orientation_signs: tuple[int, ...]
     association: str
     execution_runtime_seconds: dict[str, float] | None = None
+    eigen_solver: dict[str, Any] | None = None  # solver used, and why the full one was needed (backend.leading_eigenpairs)
+
+
+def _leading_basis(contrast, config):
+    """Eigenvectors of the ``n_components`` largest (signed) eigenvalues of ``contrast``, with fixed signs."""
+    try:
+        eigenvalues, theta, solver = leading_eigenpairs(contrast, config.method.n_components, config=config)
+    except BackendError as exc:
+        raise AssociationError(str(exc)) from exc
+    if not np.isfinite(eigenvalues).all() or not np.isfinite(theta).all():
+        raise AssociationError("symmetric eigendecomposition returned non-finite values")
+    # A deterministic orientation convention: the largest-magnitude loading
+    # in each component is positive; np.argmax gives a stable first-index tie.
+    orientation_indices: list[int] = []
+    orientation_signs: list[int] = []
+    for component in range(theta.shape[1]):
+        pivot = int(np.argmax(np.abs(theta[:, component])))
+        sign = 1 if theta[pivot, component] >= 0 else -1
+        theta[:, component] *= sign
+        orientation_indices.append(pivot)
+        orientation_signs.append(sign)
+    return eigenvalues, theta, tuple(orientation_indices), tuple(orientation_signs), solver
 
 
 def fit_association(
@@ -174,28 +196,7 @@ def fit_association(
     except BackendError as exc:
         raise AssociationError(str(exc)) from exc
 
-    try:
-        eigenvalues_all, eigenvectors_all = symmetric_eigh(contrast, config=config)
-    except BackendError as exc:
-        raise AssociationError(str(exc)) from exc
-    if not np.isfinite(eigenvalues_all).all() or not np.isfinite(eigenvectors_all).all():
-        raise AssociationError("symmetric eigendecomposition returned non-finite values")
-    selected = np.argsort(eigenvalues_all, kind="stable")[::-1][
-        : config.method.n_components
-    ]
-    eigenvalues = eigenvalues_all[selected]
-    theta = eigenvectors_all[:, selected].copy()
-
-    # A deterministic orientation convention: the largest-magnitude loading
-    # in each component is positive; np.argmax gives a stable first-index tie.
-    orientation_indices: list[int] = []
-    orientation_signs: list[int] = []
-    for component in range(theta.shape[1]):
-        pivot = int(np.argmax(np.abs(theta[:, component])))
-        sign = 1 if theta[pivot, component] >= 0 else -1
-        theta[:, component] *= sign
-        orientation_indices.append(pivot)
-        orientation_signs.append(sign)
+    eigenvalues, theta, orientation_indices, orientation_signs, solver = _leading_basis(contrast, config)
 
     return AssociationFit(
         gene_names=names,
@@ -207,9 +208,10 @@ def fit_association(
         contrast=contrast,
         eigenvalues=eigenvalues,
         gene_theta=theta,
-        orientation_indices=tuple(orientation_indices),
-        orientation_signs=tuple(orientation_signs),
+        orientation_indices=orientation_indices,
+        orientation_signs=orientation_signs,
         association=config.method.association,
+        eigen_solver=solver,
     )
 
 
@@ -348,22 +350,7 @@ def _fit_association_sparse_safe(expression, *, sample_ids, conditions, gene_nam
             case_sample_count=sample_count_case)
     profile("stage_start", "eigendecomposition")
     eig_start = time.perf_counter()
-    try:
-        eigenvalues_all, eigenvectors_all = symmetric_eigh(contrast, config=config)
-    except BackendError as exc:
-        raise AssociationError(str(exc)) from exc
-    if not np.isfinite(eigenvalues_all).all() or not np.isfinite(eigenvectors_all).all():
-        raise AssociationError("symmetric eigendecomposition returned non-finite values")
-    selected = np.argsort(eigenvalues_all, kind="stable")[::-1][: config.method.n_components]
-    eigenvalues = eigenvalues_all[selected]
-    theta = eigenvectors_all[:, selected].copy()
-    orientation_indices, orientation_signs = [], []
-    for component in range(theta.shape[1]):
-        pivot = int(np.argmax(np.abs(theta[:, component])))
-        sign = 1 if theta[pivot, component] >= 0 else -1
-        theta[:, component] *= sign
-        orientation_indices.append(pivot)
-        orientation_signs.append(sign)
+    eigenvalues, theta, orientation_indices, orientation_signs, solver = _leading_basis(contrast, config)
     eig_seconds = time.perf_counter() - eig_start
     profile("stage_end", "eigendecomposition", elapsed_seconds=eig_seconds)
     return AssociationFit(
@@ -376,9 +363,10 @@ def _fit_association_sparse_safe(expression, *, sample_ids, conditions, gene_nam
         contrast=contrast,
         eigenvalues=eigenvalues,
         gene_theta=theta,
-        orientation_indices=tuple(orientation_indices),
-        orientation_signs=tuple(orientation_signs),
+        orientation_indices=orientation_indices,
+        orientation_signs=orientation_signs,
         association=config.method.association,
+        eigen_solver=solver,
         execution_runtime_seconds={
             "sample_covariance": covariance_seconds,
             "condition_level_association_aggregation": aggregation_seconds,
@@ -448,7 +436,7 @@ def _sparse_association_layout(expression, sample_ids, conditions, gene_names, c
 
 
 def _finish_condition_weighted_association(control_mean, case_mean, sample_order, sample_conditions,
-                                           gene_names, config, *, eigensolver, profile_callback=None,
+                                           gene_names, config, *, profile_callback=None,
                                            runtime_seconds=None, gpu_metrics=None):
     """Build contrast and frozen top-component basis from condition matrices."""
     def profile(event, stage, **details):
@@ -464,22 +452,7 @@ def _finish_condition_weighted_association(control_mean, case_mean, sample_order
     profile("stage_end", "condition_level_association_aggregation", elapsed_seconds=aggregation_seconds)
     profile("stage_start", "eigendecomposition")
     eig_start = time.perf_counter()
-    try:
-        eigenvalues_all, eigenvectors_all = eigensolver(contrast)
-    except BackendError as exc:
-        raise AssociationError(str(exc)) from exc
-    if not np.isfinite(eigenvalues_all).all() or not np.isfinite(eigenvectors_all).all():
-        raise AssociationError("symmetric eigendecomposition returned non-finite values")
-    selected = np.argsort(eigenvalues_all, kind="stable")[::-1][:config.method.n_components]
-    eigenvalues = eigenvalues_all[selected]
-    theta = eigenvectors_all[:, selected].copy()
-    orientation_indices, orientation_signs = [], []
-    for component in range(theta.shape[1]):
-        pivot = int(np.argmax(np.abs(theta[:, component])))
-        sign = 1 if theta[pivot, component] >= 0 else -1
-        theta[:, component] *= sign
-        orientation_indices.append(pivot)
-        orientation_signs.append(sign)
+    eigenvalues, theta, orientation_indices, orientation_signs, solver = _leading_basis(contrast, config)
     eig_seconds = time.perf_counter() - eig_start
     profile("stage_end", "eigendecomposition", elapsed_seconds=eig_seconds,
             **(gpu_metrics() if gpu_metrics else {}))
@@ -496,9 +469,10 @@ def _finish_condition_weighted_association(control_mean, case_mean, sample_order
         contrast=contrast,
         eigenvalues=eigenvalues,
         gene_theta=theta,
-        orientation_indices=tuple(orientation_indices),
-        orientation_signs=tuple(orientation_signs),
+        orientation_indices=orientation_indices,
+        orientation_signs=orientation_signs,
         association=config.method.association,
+        eigen_solver=solver,
         execution_runtime_seconds=timings,
     )
 
@@ -577,7 +551,6 @@ def _fit_association_cpu_condition_weighted(expression, *, sample_ids, condition
     )
     return _finish_condition_weighted_association(
         control_mean, case_mean, sample_order, sample_conditions, names, config,
-        eigensolver=lambda value: symmetric_eigh(value, config=config),
         profile_callback=profile_callback, runtime_seconds=runtime,
     )
 
@@ -711,6 +684,7 @@ def _fit_association_gpu_condition_weighted(expression, *, sample_ids, condition
             eigenvalues=eigenvalues,gene_theta=theta,
             orientation_indices=tuple(orientation_indices),orientation_signs=tuple(orientation_signs),
             association=config.method.association,execution_runtime_seconds=runtime,
+            eigen_solver={"method": "eigh", "reason": "gpu_backend", "relative_gap": None},
         )
     except torch.cuda.OutOfMemoryError as exc:
         raise AssociationError(f"CUDA out of memory in exact condition-weighted association: {exc}") from exc

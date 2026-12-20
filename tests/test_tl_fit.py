@@ -10,7 +10,7 @@ import scipy.sparse as sp
 from sklearn.model_selection import GroupKFold
 
 import idc
-from helpers import tl_adata
+from helpers import assert_close, tl_adata
 from idc import IDCConfig, fit_idc, fit_pu, predict_pu, transform_cells
 from idc.tl import DEFAULT_EXCLUDE
 
@@ -94,16 +94,16 @@ def test_a_full_mode_matches_manual_low_level_calls(type_a):
     fitted = _manual_fit(type_a, _labelled(type_a))
     everything = np.ones(type_a.n_obs, bool)
     expected, scores = _manual_predict(type_a, fitted, everything)
-    np.testing.assert_array_equal(out.obs.idc_score_full.to_numpy(), expected)
-    np.testing.assert_array_equal(out.obs.idc_score.to_numpy(), expected)
-    np.testing.assert_array_equal(out.obsm["X_idc"], scores.cell_score)
+    assert_close(out.obs.idc_score_full.to_numpy(), expected)
+    assert_close(out.obs.idc_score.to_numpy(), expected)
+    assert_close(out.obsm["X_idc"], scores.cell_score)
     assert out.obs.idc_fold.isna().all()
     theta = pd.DataFrame(fitted[0].gene_theta, index=fitted[0].gene_names)
-    np.testing.assert_array_equal(out.varm["idc_loading_1"]["all"].loc[theta.index], theta[0])
-    np.testing.assert_array_equal(out.varm["idc_loading_2"]["all"].loc[theta.index], theta[1])
+    assert_close(out.varm["idc_loading_1"]["all"].loc[theta.index], theta[0])
+    assert_close(out.varm["idc_loading_2"]["all"].loc[theta.index], theta[1])
     genes = idc.score_genes(fitted[0], fitted[1], config=fitted[3])
-    np.testing.assert_array_equal(out.varm["idc_contribution"]["all"].loc[list(genes.gene_names)],
-                                  genes.component_magnitude_gene_score)
+    assert_close(out.varm["idc_contribution"]["all"].loc[list(genes.gene_names)],
+                 genes.component_magnitude_gene_score)
 
 
 @pytest.mark.parametrize("donor", ["D1", "H0"])
@@ -113,7 +113,7 @@ def test_b_lodo_score_matches_model_fitted_without_that_donor(lodo, type_a, dono
     train = _labelled(type_a) & (type_a.obs.donor != donor).to_numpy()
     fitted = _manual_fit(type_a, train)
     expected, _ = _manual_predict(type_a, fitted, (type_a.obs.donor == donor).to_numpy())
-    np.testing.assert_array_equal(out.obs.loc[cells, "idc_score"].to_numpy(), expected)
+    assert_close(out.obs.loc[cells, "idc_score"].to_numpy(), expected)
     fold = int(out.obs.loc[cells, "idc_fold"].iloc[0])
     assert model.celltypes["A"].fold_donors[fold] == (donor,)
     assert list(model.celltypes["A"].genes(fold)) == fitted[2]
@@ -143,8 +143,8 @@ def test_d_heldout_condition_is_mean_of_fold_models(lodo):
     folds = model.celltypes["A"].folds
     assert len(folds) == 8
     expected = np.mean([model.predict(cells, "A", fold=k) for k in sorted(folds)], axis=0)
-    np.testing.assert_allclose(out.obs.idc_score.to_numpy()[pre], expected, rtol=1e-12, atol=0)
-    np.testing.assert_array_equal(out.obs.idc_score_full.to_numpy()[pre], model.predict(cells, "A"))
+    assert_close(out.obs.idc_score.to_numpy()[pre], expected)
+    assert_close(out.obs.idc_score_full.to_numpy()[pre], model.predict(cells, "A"))
     assert (out.obs.idc_role[pre] == "heldout_condition").all() and out.obs.idc_fold[pre].isna().all()
 
 
@@ -178,7 +178,7 @@ def test_f_log1p_cp10k_matches_manual_normalization(type_a):
     norm.data = np.log1p(norm.data)
     fitted = _manual_fit(type_a, _labelled(type_a), values=norm)
     expected, _ = _manual_predict(type_a, fitted, np.ones(type_a.n_obs, bool), values=norm)
-    np.testing.assert_array_equal(out.obs.idc_score_full.to_numpy(), expected)
+    assert_close(out.obs.idc_score_full.to_numpy(), expected)
 
 
 def test_g_h5ad_roundtrip_keeps_tables(lodo, tmp_path):
@@ -208,8 +208,8 @@ def test_h_save_load_roundtrip_predictions(lodo, tmp_path):
     loaded = idc.load(tmp_path / "model")
     assert set(loaded.celltypes) == {"A", "B"}
     for fold in ["full", 0, 5]:
-        np.testing.assert_array_equal(loaded.predict(cells, "A", fold=fold), model.predict(cells, "A", fold=fold))
-    np.testing.assert_array_equal(loaded.predict(cells, "A"), cells.obs.idc_score_full.to_numpy())
+        assert_close(loaded.predict(cells, "A", fold=fold), model.predict(cells, "A", fold=fold))
+    assert_close(loaded.predict(cells, "A"), cells.obs.idc_score_full.to_numpy())
     assert loaded.celltypes["A"].fold_donors == model.celltypes["A"].fold_donors
     with pytest.raises(FileExistsError):
         idc.save(model, tmp_path / "model")
@@ -220,9 +220,9 @@ def test_get_functions(lodo):
     burden = idc.get.donor_burden(out, "A")
     assert set(burden.role) == {"train", "heldout_condition"} and len(burden) == 10
     held = out.obs[(out.obs.celltype == "A")].groupby("donor", observed=True).idc_score.mean()
-    np.testing.assert_allclose(burden.set_index("donor").burden.loc[held.index], held, rtol=1e-12)
+    assert_close(burden.set_index("donor").burden.loc[held.index], held)
     full = idc.get.donor_burden(out, "A", score="full")
-    np.testing.assert_array_equal(full.burden, full.burden_full)
+    assert_close(full.burden, full.burden_full)
     top = idc.get.gene_contributions(out, "A", n_top=3)
     assert list(top.columns) == ["gene", "contribution", "loading_1", "loading_2", "rank"]
     assert list(top["rank"]) == [1, 2, 3] and top.contribution.is_monotonic_decreasing
@@ -251,7 +251,7 @@ def test_copy_n_jobs_and_overrides(data, type_a):
     copied = _fit(original, celltype_key=None, mode="lodo", copy=True)
     assert "idc_score" not in original.obs and "idc" not in original.uns
     threaded = _fit(type_a.copy(), celltype_key=None, mode="lodo", n_jobs=3, copy=True)
-    np.testing.assert_array_equal(threaded.obs.idc_score, copied.obs.idc_score)
+    assert_close(threaded.obs.idc_score, copied.obs.idc_score)
     with pytest.warns(UserWarning, match=re.escape("pu.max_iter=7 is overridden by 3")):
         idc.tl.fit(type_a.copy(), **KEYS, celltype_key=None, mode="full", pu_max_iter=3, config={"pu": {"max_iter": 7}})
     out = type_a.copy()

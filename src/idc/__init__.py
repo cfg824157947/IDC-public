@@ -50,7 +50,7 @@ from .pu import (
     fit_pu_initialization,
     predict_pu,
 )
-from . import get, pl, tl
+from . import datasets, get, pl, tl
 from .model import IDCModel, _package_version, load, save
 
 __version__ = _package_version()
@@ -106,6 +106,7 @@ __all__ = [
     "transform_projection",
     "transform_cells",
     "tl",
+    "datasets",
     "get",
     "pl",
     "save",

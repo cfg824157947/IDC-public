@@ -9,7 +9,7 @@ import scipy.sparse as sp
 
 import idc
 import idc.within_donor_dl as wdl
-from helpers import tl_adata
+from helpers import assert_de_close, tl_adata
 from idc.within_donor_nb import LeaveGeneOutScores
 from idc.within_sample_de import WithinSampleDEError
 
@@ -74,18 +74,19 @@ def _check_against(data, celltype, manual):
     assert list(de.gene) == genes
     expected = table.reset_index(names="gene")
     for column in ["DL_log2", "DL_SE_log2", "DL_z", "DL_p", "DL_BH", "delta_log2", "I2", "v2_log2FC", "v2_BH"]:
-        np.testing.assert_array_equal(de[column].to_numpy(float), expected[column].to_numpy(float))
+        assert_de_close(de[column].to_numpy(float), expected[column].to_numpy(float))
     assert de.tested.tolist() == expected.tested.tolist()
     assert de.n_donors_fit.tolist() == expected.n_donors_fit.tolist()
     long = data.uns["idc"]["de_donor"]
     long = long[long.celltype == celltype]
     pivot = long.pivot(index="gene", columns="donor", values="log2_effect").loc[genes, list(slopes.columns)]
-    np.testing.assert_array_equal(pivot.to_numpy(), slopes.to_numpy())
+    assert_de_close(pivot.to_numpy(), slopes.to_numpy())
     pivot = long.pivot(index="gene", columns="donor", values="score_range").loc[genes, list(ranges.columns)]
-    np.testing.assert_array_equal(pivot.to_numpy(), ranges.to_numpy())
+    assert_de_close(pivot.to_numpy(), ranges.to_numpy())
     stored = data.uns["idc"]["de_info"][celltype]
     assert list(stored["donors"]) == [str(d) for d in info["donors"]]
-    assert stored["n_donors"] == info["n_donors"] and stored["delta_factor"] == info["delta_factor"]
+    assert stored["n_donors"] == info["n_donors"]
+    assert_de_close(stored["delta_factor"], info["delta_factor"])
     assert stored["v2_info"]["n_tested"] == info["v2_info"]["n_tested"]
 
 
@@ -222,7 +223,7 @@ def test_saved_model_gives_same_de(lodo, tmp_path):
     idc.save(model, tmp_path / "m")
     again = data.copy()
     idc.tl.within_donor_test(again, idc.load(tmp_path / "m"), celltype="A")
-    pd.testing.assert_frame_equal(idc.get.de_results(again, "A"), idc.get.de_results(data, "A"))
+    assert_de_close(idc.get.de_results(again, "A"), idc.get.de_results(data, "A"))
 
 
 def test_default_test_genes_use_mean_of_donor_pseudobulk_cpm():

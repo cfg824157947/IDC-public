@@ -191,3 +191,23 @@ def tl_adata(seed=23, n_cells=(("A", 60), ("B", 40), ("C", 30))):
     data = ad.AnnData(counts.astype(np.float32), obs=obs, var=pd.DataFrame(index=TL_GENES))
     data.layers["counts"] = counts
     return data
+
+
+# Two runs of the same computation can differ in the last bits (about 2e-16) when BLAS splits the work differently:
+# another number of threads, another BLAS library, or fits running in parallel. Small eigenvector entries amplify this to
+# about 1e-12 and the iterative negative binomial fits of the DE test to about 1e-10 (relative). A change in the
+# computation itself moves values by far more than these tolerances.
+FIT_RTOL, DE_RTOL, ATOL = 1e-10, 1e-8, 1e-12
+
+
+def assert_close(actual, expected, rtol=FIT_RTOL):
+    """Equal up to floating-point rounding; NaN positions must agree."""
+    np.testing.assert_allclose(np.asarray(actual, dtype=float), np.asarray(expected, dtype=float), rtol=rtol, atol=ATOL)
+
+
+def assert_de_close(actual, expected):
+    """Same DE table (or array) up to rounding; non-float columns and labels are compared exactly."""
+    if isinstance(expected, pd.DataFrame):
+        pd.testing.assert_frame_equal(actual, expected, check_exact=False, rtol=DE_RTOL, atol=ATOL)
+    else:
+        assert_close(actual, expected, rtol=DE_RTOL)

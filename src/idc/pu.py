@@ -381,16 +381,15 @@ def _fit_population(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     indices = np.flatnonzero(controls | membership)
     labels = np.where(membership[indices], 1, 0)
-    included_samples = sample_ids[indices]
-    donors_by_class: list[set[object]] = [set(), set()]
-    for idx, y in zip(indices, labels):
-        donors_by_class[int(y)].add(sample_ids[idx])
-    weights = np.zeros(len(indices), dtype=np.float64)
-    n_fit = len(indices)
-    for local_idx, (sample, y) in enumerate(zip(included_samples, labels)):
-        class_donors = donors_by_class[int(y)]
-        count = int(np.sum((sample_ids == sample) & (membership if y else controls)))
-        weights[local_idx] = n_fit / (2.0 * len(class_donors) * count)
+    # Cell weight: n_fit / (2 * donors in the class * cells of this donor in the class).
+    positive = labels == 1
+    code_of: dict[object, int] = {}
+    codes = np.fromiter((code_of.setdefault(s, len(code_of)) for s in sample_ids), dtype=np.int64, count=len(sample_ids))
+    fit_codes = codes[indices]
+    n_donors = np.where(positive, len(np.unique(fit_codes[positive])), len(np.unique(fit_codes[~positive])))
+    n_cells = np.where(positive, np.bincount(codes[membership], minlength=len(code_of))[fit_codes],
+                       np.bincount(codes[controls], minlength=len(code_of))[fit_codes])
+    weights = len(indices) / (2.0 * n_donors * n_cells)
     if not np.isfinite(weights).all() or np.any(weights <= 0):
         raise PUError(PUFailureStatus.NUMERICAL_FAILURE, "invalid donor/class logistic weights")
     return indices, labels, weights
