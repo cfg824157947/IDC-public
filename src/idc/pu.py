@@ -8,6 +8,7 @@ from typing import Sequence
 import warnings
 
 import numpy as np
+import sklearn
 from scipy.special import expit
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegression
@@ -402,6 +403,16 @@ def _logistic_strength(C: float) -> dict[str, float]:
     return {"C": C}
 
 
+def _logistic_tolerance(tol: float, weights: np.ndarray) -> float:
+    """``tol`` for LogisticRegression such that every version stops at the same point.
+
+    lbfgs stops when the largest gradient entry is <= ``tol``. scikit-learn >= 1.4 minimizes the weighted average of the
+    losses, older versions their weighted sum, so there the same limit is ``tol`` times the sum of the weights.
+    """
+    major, minor = (int(part) for part in sklearn.__version__.split(".")[:2])
+    return tol if (major, minor) >= (1, 4) else tol * float(weights.sum())
+
+
 def _fit_logistic(
     features: np.ndarray,
     labels: np.ndarray,
@@ -421,7 +432,7 @@ def _fit_logistic(
         **_logistic_strength(config.pu.logistic.C),
         solver=config.pu.logistic.solver,
         max_iter=config.pu.logistic.max_iter,
-        tol=config.pu.logistic.tol,
+        tol=_logistic_tolerance(config.pu.logistic.tol, weights),
         random_state=0,
     )
     try:

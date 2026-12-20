@@ -67,7 +67,7 @@ def test_embedding_panels_colors_and_requirements(fitted, tmp_path):
     assert len(panels) == 4 and all(ax.get_ylabel() == "IDC 2" for ax in panels)
     assert [ax.get_title() for ax in panels] == ["idc_score", "condition", "gene0", "donor"]
     assert any(ax.get_xlabel() == "idc_score" for ax in fig.axes)  # histogram panel
-    assert "axes specific to this cell type" in fig.get_suptitle()
+    assert "axes specific to this cell type" in fig._suptitle.get_text()
     n_a = idc.get.subset(fitted, "A").n_obs
     assert panels[0].collections[0].get_offsets().shape[0] == n_a
     small = idc.pl.embedding(fitted, "A", max_cells=50, random_state=1)

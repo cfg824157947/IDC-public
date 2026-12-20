@@ -9,10 +9,13 @@ contribution scores, and a separate within-donor differential-expression test.
 
 - **Operating system:** tested on Linux (x86_64). IDC is pure Python with no
   compiled extensions of its own; macOS and Windows have not been tested.
-- **Python:** 3.10 or newer (tested with 3.10 and 3.12).
+- **Python:** 3.10 or newer (tested with 3.10, 3.11 and 3.12).
 - **Dependencies** (installed automatically; minimum versions from `pyproject.toml`):
   numpy ≥ 1.23, scipy ≥ 1.11, pandas ≥ 1.5, scikit-learn ≥ 1.2, anndata ≥ 0.9,
   threadpoolctl ≥ 3, PyYAML ≥ 6, matplotlib ≥ 3.6. The tests need pytest ≥ 7.
+  The tests also pass with exactly these minimum versions (on Python 3.10), and the
+  PU classifier gives the same coefficients with every scikit-learn version tested
+  (1.2 to 1.10).
 - **Hardware:** a standard desktop or laptop. No GPU is needed: everything,
   including the demo and the tests, runs on the CPU. (An optional PyTorch backend,
   `pip install -e '.[gpu]'`, exists for the low-level functions; it was not used
@@ -192,7 +195,9 @@ See [docs/reproduction.md](docs/reproduction.md).
 
 The fitting and scoring modules come from the manuscript code. Since v0.1.0 they
 have two compatibility changes that leave results unchanged under the defaults:
-`pu.py` passes the L2 strength in the form newer scikit-learn versions accept,
+`pu.py` passes the L2 strength and the optimizer tolerance in the form that each
+scikit-learn version expects (versions before 1.4 scale the tolerance differently;
+with them, results now equal those of 1.4 and newer, which are unchanged),
 and the within-donor DL test takes its fixed conditions as keyword arguments.
 See [reproduction notes](docs/reproduction.md) and `provenance/sources.json`.
 
