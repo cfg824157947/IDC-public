@@ -16,7 +16,7 @@ import scipy.sparse as sp
 
 from . import get
 
-__all__ = ["celltype_summary", "embedding", "volcano", "gene_contributions"]
+__all__ = ["celltype_summary", "density_difference", "embedding", "volcano", "gene_contributions"]
 
 _CONDITION_COLORS = {"control": "#4C72B0", "case": "#C44E52", "other": "#8C8C8C"}
 
@@ -147,21 +147,13 @@ def embedding(adata, celltype: str, color: str | Sequence[str] = "idc_score", *,
     axis's sign is fixed so that its largest loading is positive). ``hist=True`` adds a histogram of ``idc_score`` by
     condition. ``max_cells`` draws at most that many cells, chosen with ``random_state``.
     """
-    if celltype is None:
-        raise ValueError("celltype is required: IDC axes differ between cell types")
-    summary = get.celltype_summary(adata).set_index("celltype")
-    if str(celltype) in summary.index and summary.loc[str(celltype), "status"] != "ok":
-        raise KeyError(f"cell type {celltype!r} was not fitted (skipped: {summary.loc[str(celltype), 'reason']})")
-    cells = get.subset(adata, celltype)
+    cells = _fitted_cells(adata, celltype)
     if max_cells is not None and cells.n_obs > max_cells:
         keep = np.sort(np.random.default_rng(random_state).choice(cells.n_obs, int(max_cells), replace=False))
         cells = cells[keep]
     coords = np.asarray(cells.obsm["X_idc"], dtype=float)[:, :2]
     if rotate:
-        centred = coords - coords.mean(axis=0)
-        _, _, vt = np.linalg.svd(centred, full_matrices=False)
-        vt *= np.sign(vt[np.arange(len(vt)), np.argmax(np.abs(vt), axis=1)])[:, None]
-        coords = centred @ vt.T
+        coords = _rotate(coords)
     colors = [color] if isinstance(color, str) else list(color)
     if not colors:
         raise ValueError("color must name at least one obs column or gene")
@@ -204,6 +196,23 @@ def embedding(adata, celltype: str, color: str | Sequence[str] = "idc_score", *,
     return _finish(fig, save)
 
 
+def _fitted_cells(adata, celltype):
+    if celltype is None:
+        raise ValueError("celltype is required: IDC axes differ between cell types")
+    summary = get.celltype_summary(adata).set_index("celltype")
+    if str(celltype) in summary.index and summary.loc[str(celltype), "status"] != "ok":
+        raise KeyError(f"cell type {celltype!r} was not fitted (skipped: {summary.loc[str(celltype), 'reason']})")
+    return get.subset(adata, celltype)
+
+
+def _rotate(coords: np.ndarray) -> np.ndarray:
+    """Centre and rotate onto the principal axes (SVD); each axis's sign makes its largest loading positive."""
+    centred = coords - coords.mean(axis=0)
+    _, _, vt = np.linalg.svd(centred, full_matrices=False)
+    vt *= np.sign(vt[np.arange(len(vt)), np.argmax(np.abs(vt), axis=1)])[:, None]
+    return centred @ vt.T
+
+
 def _color_values(cells, key: str, layer: str):
     if key in cells.obs.columns:
         column = cells.obs[key]
@@ -235,6 +244,131 @@ def _condition_color(cond: str, params) -> str:
     if cond == str(params["control"]):
         return _CONDITION_COLORS["control"]
     return _CONDITION_COLORS["other"]
+
+
+# ------------------------------------------------------------------------------------------------ density_difference
+def density_difference(adata, celltype: str, case: str | None = None, control: str | None = None, *, rotate: bool = True,
+                       trim: float = 0.01, max_cells: int | None = 20000, random_state: int = 0, gridsize: int = 200,
+                       levels: int = 30, vmax: float | None = None, cmap="mako", alpha: float = 0.8,
+                       point_color: str = "#FF9A7A", point_size: float | None = None, save: str | Path | None = None):
+    """Difference between the cell densities of case and control donors on the IDC coordinates of one cell type.
+
+    A ``scipy.stats.gaussian_kde`` (Scott's rule) is fitted to the case cells and another to the control cells; each
+    density integrates to 1. Every cell has the same weight, so donors with more cells count more. The filled contours
+    show case minus control, over the cells drawn as points.
+
+    Parameters
+    ----------
+    celltype
+        A fitted cell type. The coordinates are those of :func:`embedding` (``obsm["X_idc"]``, full model).
+    case, control
+        Values of the condition column; default: those given to ``idc.tl.fit``. Cells of other conditions are neither
+        drawn nor used for the densities.
+    rotate
+        Display the coordinates rotated as in :func:`embedding` (same axes as ``embedding`` with ``max_cells=None``).
+    trim
+        Fraction of the cells, those at the lowest density (KDE of case and control cells together), that is left out of
+        the display and of the axis ranges. The densities always include these cells.
+    max_cells, random_state
+        At most ``max_cells`` cells per side, chosen with ``random_state``, are used for the densities and drawn. The
+        bandwidth factor stays that of the full number of cells. ``None``: all cells (the run time grows with their number).
+    gridsize, levels
+        The densities are evaluated on ``gridsize`` x ``gridsize`` points and drawn with ``levels`` filled contours.
+    vmax
+        The colour scale runs from ``-vmax`` to ``vmax`` with 0 in the middle; default: the largest absolute difference
+        on the grid. Set it to compare figures.
+    cmap
+        "mako" (default; light where case cells are denser), "mako_r" (reversed), or any matplotlib colour map (name or
+        object).
+    alpha
+        Opacity of the contours.
+    point_color, point_size
+        Colour and size of the cells, drawn below the contours.
+    """
+    from matplotlib.colors import ListedColormap, TwoSlopeNorm
+    from matplotlib.ticker import MaxNLocator
+
+    if not 0 <= trim < 1:
+        raise ValueError("trim must be at least 0 and below 1")
+    if max_cells is not None and max_cells < 3:
+        raise ValueError("max_cells must be None or at least 3")
+    if gridsize < 2 or levels < 1:
+        raise ValueError("gridsize must be at least 2 and levels at least 1")
+    if vmax is not None and not (np.isfinite(vmax) and vmax > 0):
+        raise ValueError("vmax must be a positive number")
+    params = get.params(adata)
+    case = str(params["case"] if case is None else case)
+    control = str(params["control"] if control is None else control)
+    if case == control:
+        raise ValueError("case and control must differ")
+    cells = _fitted_cells(adata, celltype)
+    coords = np.asarray(cells.obsm["X_idc"], dtype=float)[:, :2]
+    if rotate:
+        coords = _rotate(coords)
+    condition = cells.obs[params["condition_key"]].astype(str).to_numpy()
+    sides = []
+    for name in (case, control):
+        side = coords[condition == name]
+        if len(side) < 3:
+            raise ValueError(f"cell type {celltype!r} has {len(side)} cells with condition {name!r}; at least 3 are needed")
+        sides.append(side)
+    shown, x, y, difference = _density_grid(*sides, trim=trim, max_cells=max_cells, random_state=random_state,
+                                            gridsize=gridsize)
+
+    limit = float(np.abs(difference).max()) if vmax is None else float(vmax)
+    limit = limit if limit > 0 else 1.0
+    if isinstance(cmap, str) and cmap in ("mako", "mako_r"):
+        from ._mako import MAKO
+
+        cmap = ListedColormap(MAKO if cmap == "mako" else MAKO[::-1], name=cmap)
+    fig = _figure(4.8, 3.8)
+    ax = fig.subplots()
+    size = point_size if point_size is not None else max(1.5, min(12.0, 24000.0 / len(shown)))
+    ax.scatter(shown[:, 0], shown[:, 1], s=size, color=point_color, lw=0, zorder=1, rasterized=True)
+    filled = ax.contourf(x, y, difference.T, levels=np.linspace(-limit, limit, int(levels) + 1), cmap=cmap,
+                         norm=TwoSlopeNorm(vcenter=0, vmin=-limit, vmax=limit), alpha=alpha, zorder=2, antialiased=True,
+                         extend="both" if np.abs(difference).max() > limit else "neither")
+    bar = fig.colorbar(filled, ax=ax, shrink=0.9, ticks=MaxNLocator(5, symmetric=True))
+    bar.set_label(f"Density difference ({case} \u2212 {control})")
+    ax.set_xlim(x[0], x[-1])
+    ax.set_ylim(y[0], y[-1])
+    ax.set_xlabel("IDC 1")
+    ax.set_ylabel("IDC 2")
+    ax.set_xticks([])
+    ax.set_yticks([])
+    ax.set_title(f"{celltype} (axes specific to this cell type)", fontsize=10)
+    return _finish(fig, save)
+
+
+def _density_grid(case: np.ndarray, control: np.ndarray, *, trim: float, max_cells: int | None, random_state: int,
+                  gridsize: int):
+    """Cells to draw, grid coordinates and density difference ``[i, j]`` at ``(x[i], y[j])``."""
+    from scipy.stats import gaussian_kde
+
+    rng = np.random.default_rng(random_state)
+    kept = [side if max_cells is None or len(side) <= max_cells
+            else side[np.sort(rng.choice(len(side), int(max_cells), replace=False))] for side in (case, control)]
+
+    def kde(points, n_total, weights=None):
+        try:
+            return gaussian_kde(points.T, bw_method=n_total ** (-1 / 6), weights=weights)  # Scott's rule in 2 dimensions
+        except np.linalg.LinAlgError as exc:
+            raise ValueError("the cells lie on a line or a point; their density cannot be estimated") from exc
+
+    points = np.vstack(kept)
+    shown = points
+    if trim > 0:
+        # weights restore the proportions of the two sides when only one of them was thinned
+        weights = (None if len(points) == len(case) + len(control)
+                   else np.repeat([len(case) / len(kept[0]), len(control) / len(kept[1])], [len(k) for k in kept]))
+        density = kde(points, len(case) + len(control), weights)(points.T)
+        shown = points[density > np.quantile(density, trim)]
+    low, high = shown.min(axis=0), shown.max(axis=0)
+    margin = 0.02 * (high - low)
+    x, y = np.linspace(low - margin, high + margin, gridsize).T
+    grid = np.vstack([axis.ravel() for axis in np.meshgrid(x, y, indexing="ij")])
+    f_case, f_control = (kde(k, len(side))(grid).reshape(gridsize, gridsize) for k, side in zip(kept, (case, control)))
+    return shown, x, y, f_case - f_control
 
 
 # ----------------------------------------------------------------------------------------------------------- volcano

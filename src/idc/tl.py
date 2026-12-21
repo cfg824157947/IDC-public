@@ -25,7 +25,7 @@ from .association import AssociationError
 from .compact_state import compact_state_from_fits
 from .config import IDCConfig, PUSupportConfig
 from .gene_score import GeneScoreError, score_genes
-from .model import EXECUTION_MODE, NORMALIZE_CHOICES, CelltypeModel, IDCModel, normalize_counts, software_versions
+from .model import EXECUTION_MODE, NORMALIZE_CHOICES, CelltypeModel, IDCModel, normalize_counts, pu_diagnostics_table, software_versions
 from .projection import ProjectionError
 from .pu import PUError, PUFitStatus, fit_pu, predict_pu
 
@@ -40,9 +40,9 @@ _ROLE_CATEGORIES = ["train", "heldout_condition", "not_target"]
 class _FitFailure(Exception):
     """A cell type (or one of its folds) could not be fitted; carries the reason recorded in celltype_summary."""
 
-    def __init__(self, reason: str, pu_status: str | None = None):
+    def __init__(self, reason: str):
         super().__init__(reason)
-        self.reason, self.pu_status = reason, pu_status
+        self.reason = reason
 
 
 @dataclass
@@ -115,7 +115,7 @@ def fit(adata, *, donor_key: str, condition_key: str, case: str, control: str, c
     the PU input coordinates); ``varm``: ``idc_loading_1``, ``idc_loading_2`` (Theta), ``idc_contribution``
     (``score_genes(...).component_magnitude_gene_score``); ``uns["idc"]``: ``params`` and ``config`` (JSON strings; read them with
     ``idc.get.params`` / ``idc.get.config``), ``version``,
-    ``score_mode``, ``celltype_summary``, ``donor_burden``, ``folds``. Cell types that fail (PU support not met,
+    ``score_mode``, ``celltype_summary``, ``donor_burden``, ``folds``, ``pu_diagnostics``. Cell types that fail (PU support not met,
     PU FAILED, or a low-level error in any fold) are skipped with a warning and recorded in ``celltype_summary``.
 
     Returns
@@ -175,8 +175,7 @@ def fit(adata, *, donor_key: str, condition_key: str, case: str, control: str, c
         except _FitFailure as failure:
             warnings.warn(f"IDC: cell type {name!r} skipped: {failure.reason}", stacklevel=2)
             summary_rows.append({**row, "status": "failed", "reason": failure.reason, "n_genes": 0,
-                                 "auroc": np.nan, "mwu_U": np.nan, "mwu_p": np.nan, "test": "",
-                                 "pu_status": failure.pu_status or ""})
+                                 "auroc": np.nan, "mwu_U": np.nan, "mwu_p": np.nan, "test": ""})
             continue
 
         out_score[rows] = result["score"]; out_full[rows] = result["score_full"]; out_x[rows] = result["embedding"]
@@ -193,7 +192,7 @@ def fit(adata, *, donor_key: str, condition_key: str, case: str, control: str, c
         burden_rows.append(burden)
         auroc, U, p, test = _burden_test(burden, str(case), str(control))
         summary_rows.append({**row, "status": "ok", "reason": "", "n_genes": int(len(result["genes"])), "auroc": auroc,
-                             "mwu_U": U, "mwu_p": p, "test": test, "pu_status": result["pu_status"]})
+                             "mwu_U": U, "mwu_p": p, "test": test})
         for f, held in result["fold_donors"].items():
             for d in held:
                 fold_rows.append({"celltype": name, "fold": int(f), "donor": d,
@@ -209,7 +208,7 @@ def fit(adata, *, donor_key: str, condition_key: str, case: str, control: str, c
         target.varm[f"idc_loading_{j + 1}"] = loadings[j]
     target.varm["idc_contribution"] = contribution
     summary_cols = ["celltype", "status", "reason", "n_donors_case", "n_donors_control", "n_donors_heldout_condition",
-                    "n_cells", "n_genes", "auroc", "mwu_U", "mwu_p", "test", "score_mode", "pu_status"]
+                    "n_cells", "n_genes", "auroc", "mwu_U", "mwu_p", "test", "score_mode"]
     burden_cols = ["celltype", "donor", "condition", "role", "n_cells", "burden", "burden_full"]
     target.uns["idc"] = {
         "params": _to_json(params), "config": _to_json(cfg.to_dict()), "version": model.version, "score_mode": mode,
@@ -217,6 +216,7 @@ def fit(adata, *, donor_key: str, condition_key: str, case: str, control: str, c
         "donor_burden": (pd.concat(burden_rows, ignore_index=True) if burden_rows
                          else pd.DataFrame(columns=burden_cols)),
         "folds": pd.DataFrame(fold_rows, columns=["celltype", "fold", "donor", "condition"]),
+        "pu_diagnostics": pu_diagnostics_table(model.celltypes),
     }
     if return_model and copy:
         return target, model
@@ -260,7 +260,7 @@ def _fit_celltype(name, counts, donors, conds, labelled, genes_all, excluded, ce
     failures = [(f, o) for (f, _), o in zip(jobs, outcomes) if isinstance(o, _FitFailure)]
     if failures:
         reason = "; ".join(f"{'full model' if f == 'full' else f'fold {f}'}: {o.reason}" for f, o in failures)
-        raise _FitFailure(reason, pu_status=failures[0][1].pu_status)
+        raise _FitFailure(reason)
     trained = {f: o for (f, _), o in zip(jobs, outcomes)}
 
     all_rows = np.arange(len(donors))
@@ -293,8 +293,7 @@ def _fit_celltype(name, counts, donors, conds, labelled, genes_all, excluded, ce
             "embedding": np.asarray(full_scores.cell_score, dtype=np.float64),
             "genes": list(full.idc_fit.gene_names), "theta": np.asarray(full.idc_fit.gene_theta, dtype=np.float64),
             "contribution": gene_scores.component_magnitude_gene_score,
-            "pu_status": full.pu_fit.status.value, "fold_donors": model.fold_donors,
-            "model": model}
+            "fold_donors": model.fold_donors, "model": model}
 
 
 def _held_out_label(held_donors) -> str:
@@ -340,7 +339,7 @@ def _train(counts, norm, donors, conds, rows, genes_all, excluded, cell_names, c
     if pu_fit.status is PUFitStatus.FAILED:
         detail = f" {pu_fit.failure_diagnostics}" if pu_fit.failure_diagnostics else ""
         status = pu_fit.failure_status.value if pu_fit.failure_status is not None else "FAILED"
-        raise _FitFailure(f"PU FAILED ({status}): {pu_fit.failure_message}{detail}", pu_status="FAILED")
+        raise _FitFailure(f"PU FAILED ({status}): {pu_fit.failure_message}{detail}")
     return _Trained(idc_fit, pu_fit, genes)
 
 
@@ -576,6 +575,9 @@ def within_donor_test(adata, model: IDCModel, *, celltype: str, score: Literal["
     ``min_donors``) are passed to :func:`idc.within_donor_dl.within_donor_test`; see its docstring.
 
     ``verbose=True`` logs the progress (``INFO``, logger ``"idc"``; see :func:`fit`); ``False``: no progress lines.
+
+    The tested genes therefore include genes that the IDC projection does not use; ``idc.get.de_results`` marks them
+    (``in_projection``).
 
     Writes ``uns["idc"]["de"]`` (one row per gene), ``["de_donor"]`` (gene x donor: ``log2_effect``, ``score_range``)
     and ``["de_info"][celltype]`` (donors, delta factor, the arguments used, auxiliary model info). Rows of the same

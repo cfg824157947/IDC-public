@@ -25,7 +25,7 @@ from .projection import (
     apply_cell_score_normalization,
     transform_projection,
 )
-from .pu import PUFit, PUFitStatus, predict_pu
+from .pu import PUFit, PUFitStatus, predict_pu, pu_diagnostics
 from .canonical import canonical_config_hash
 
 
@@ -53,6 +53,7 @@ class CompactPredictionState:
     execution_config_sha256: str | None
     resolved_config: dict[str, Any]
     provenance: dict[str, Any]
+    pu_diagnostics: dict[str, Any] | None = None  # see pu.pu_diagnostics; None in states saved by older versions
 
 
 def _sha256(path: Path) -> str:
@@ -118,6 +119,7 @@ def compact_state_from_fits(idc_fit, pu_fit) -> CompactPredictionState:
         execution_config_sha256=execution.get("execution_config_sha256"),
         resolved_config=dict(idc_fit.provenance.resolved_config),
         provenance=provenance,
+        pu_diagnostics=pu_diagnostics(pu_fit),
     )
 
 
@@ -173,6 +175,7 @@ def save_compact_state(state: CompactPredictionState, path: str | Path) -> dict[
             "control_like_label": state.pu_control_like_label,
             "final_refit_performed": state.pu_final_refit_performed,
             "cycles_completed": state.pu_cycles_completed,
+            "diagnostics": _jsonable(state.pu_diagnostics),
         },
     }
     array_tmp = arrays_path.with_name(arrays_path.name + f".tmp.{os.getpid()}")
@@ -299,6 +302,7 @@ def load_compact_state(path: str | Path) -> CompactPredictionState:
         execution_config_sha256=metadata["execution_config_sha256"],
         resolved_config=metadata["resolved_config"],
         provenance=metadata["provenance"],
+        pu_diagnostics=pu.get("diagnostics"),
     )
 
 

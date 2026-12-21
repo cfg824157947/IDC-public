@@ -335,6 +335,36 @@ def fit_pu(
         )
 
 
+def pu_diagnostics(fit: PUFit) -> dict[str, int | float] | None:
+    """Numbers describing the membership iterations of ``fit`` (no convergence verdict).
+
+    Only case cells of donors that take part in PU training can change label (controls always stay negative), so they
+    are the denominator of the fractions. ``None`` when the fit holds no iteration record.
+    """
+    if fit.initialization is None or not fit.iteration_history or fit.final_effective_membership is None:
+        return None
+    first, last = fit.iteration_history[0], fit.iteration_history[-1]
+    case_label = fit.resolved_config["data"]["case_label"]
+    is_case = np.asarray(fit.initialization.sample_conditions, dtype=object) == str(case_label)
+    n_case = int(np.sum(fit.initialization.eligible_cell_mask & is_case))
+    n_changed = last.added_count + last.removed_count
+    n_positive = int(fit.final_effective_membership.sum())
+    return {
+        "n_iterations": len(fit.iteration_history),
+        "max_iterations": int(fit.resolved_config["pu"]["max_iter"]),
+        "n_case_cells": n_case,
+        "n_changed_first": first.added_count + first.removed_count,
+        "n_changed_last": n_changed,
+        "fraction_changed_last": n_changed / n_case,
+        "n_added_last": last.added_count,
+        "n_removed_last": last.removed_count,
+        "jaccard_last": float(last.membership_jaccard),
+        "n_positive_initial": len(first.membership_before),
+        "n_positive": n_positive,
+        "fraction_positive": n_positive / n_case,
+    }
+
+
 def predict_pu(fit: PUFit, scores: np.ndarray) -> CellProbabilities:
     """Apply the frozen PU model; failed fits emit no probabilities."""
 

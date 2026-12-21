@@ -85,6 +85,23 @@ class CelltypeModel:
         return tuple(self.state(fold).projection_fit.input_gene_names)
 
 
+PU_DIAGNOSTIC_COLUMNS = [
+    "celltype", "fold", "heldout_donors", "n_iterations", "max_iterations", "n_case_cells", "n_changed_first",
+    "n_changed_last", "fraction_changed_last", "n_added_last", "n_removed_last", "jaccard_last", "n_positive_initial",
+    "n_positive", "fraction_positive"]
+
+
+def pu_diagnostics_table(celltypes: dict[str, CelltypeModel]):
+    """One row per cell type and fit (full model, then folds) that holds PU diagnostics; see ``idc.get.pu_diagnostics``."""
+    import pandas as pd
+
+    rows = [{"celltype": name, "fold": str(fold), "heldout_donors": ",".join(ct.fold_donors.get(fold, ())),
+             **ct.state(fold).pu_diagnostics}
+            for name, ct in celltypes.items() for fold in ["full", *sorted(ct.folds)]
+            if ct.state(fold).pu_diagnostics is not None]
+    return pd.DataFrame(rows, columns=PU_DIAGNOSTIC_COLUMNS)
+
+
 @dataclass
 class IDCModel:
     """Fitted models returned by ``idc.tl.fit(..., return_model=True)``.

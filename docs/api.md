@@ -59,9 +59,10 @@ Writes:
 | `uns["idc"]["params"]`, `["config"]` | Call arguments and resolved `IDCConfig`, as JSON strings (use `idc.get.params` / `idc.get.config`). |
 | `uns["idc"]["version"]` | Versions of idc, numpy, scipy, scikit-learn and anndata. |
 | `uns["idc"]["score_mode"]` | `"lodo"`, `"kfold"` or `"full"`. |
-| `uns["idc"]["celltype_summary"]` | One row per cell type: `celltype, status, reason, n_donors_case, n_donors_control, n_donors_heldout_condition, n_cells, n_genes, auroc, mwu_U, mwu_p, test, score_mode, pu_status`. `auroc` and the one-sided Mann–Whitney test (case > control; exact without ties) use held-out donor burden. |
+| `uns["idc"]["celltype_summary"]` | One row per cell type: `celltype, status, reason, n_donors_case, n_donors_control, n_donors_heldout_condition, n_cells, n_genes, auroc, mwu_U, mwu_p, test, score_mode`. `auroc` and the one-sided Mann–Whitney test (case > control; exact without ties) use held-out donor burden. |
 | `uns["idc"]["donor_burden"]` | `celltype, donor, condition, role, n_cells, burden, burden_full` (mean scores per donor). |
 | `uns["idc"]["folds"]` | `celltype, fold, donor, condition` (held-out donors of each fold). |
+| `uns["idc"]["pu_diagnostics"]` | Numbers about the PU iterations, one row per cell type and fit; see [`idc.get.pu_diagnostics`](#pu-diagnostics). |
 
 ## `idc.tl.within_donor_test`
 
@@ -186,9 +187,52 @@ All functions only read.
 | `idc.get.config(adata)` | Resolved `IDCConfig` as a dict. |
 | `idc.get.celltype_summary(adata)` | `uns["idc"]["celltype_summary"]`. |
 | `idc.get.donor_burden(adata, celltype=None, score=None)` | Donor burden table; `score="full"` puts the full-model burden in `burden`. |
-| `idc.get.gene_contributions(adata, celltype, n_top=None)` | `gene, contribution, loading_1, loading_2, rank`, sorted by contribution (genes used by the model only). |
+| `idc.get.gene_contributions(adata, celltype, n_top=None)` | `gene, contribution, loading_1, loading_2, rank`, sorted by contribution (genes used by the full model's projection only). |
+| `idc.get.pu_diagnostics(adata, celltype=None)` | Numbers about the PU iterations per cell type and fold; see below. `adata` can also be an `IDCModel`. |
 | `idc.get.subset(adata, celltype, *, include_heldout_condition=True)` | View of the cells of `celltype` with IDC coordinates. |
-| `idc.get.de_results(adata, celltype=None, tested_only=True)` | `uns["idc"]["de"]`, by default only rows with `tested`. |
+| `idc.get.de_results(adata, celltype=None, tested_only=True)` | `uns["idc"]["de"]`, by default only rows with `tested`, plus the column `in_projection`; see below. |
+
+### PU diagnostics
+
+In each PU iteration the classifier is refitted and the case cells are labelled
+positive or negative again. The iterations end when no label changes, or after
+`pu_max_iter` iterations (default 5); the classifier is then fitted once more on
+the last labels. `idc.get.pu_diagnostics` reports what happened, without
+judging it: how many changing cells are acceptable depends on the data.
+Reaching the limit is not an error and gives no warning.
+
+| Column | Meaning |
+|---|---|
+| `celltype`, `fold`, `heldout_donors` | The fit: `fold` is `"full"` or the fold number (as a string); `heldout_donors` lists the donors left out (comma-separated, empty for the full model). |
+| `n_iterations`, `max_iterations` | Iterations done, and the limit. |
+| `n_case_cells` | Case cells in PU training. Only their labels can change (control cells are always negative), so the fractions use this number. |
+| `n_changed_first`, `n_changed_last`, `fraction_changed_last` | Cells whose label changed in the first and in the last iteration, and the latter divided by `n_case_cells`. |
+| `n_added_last`, `n_removed_last` | Cells that became positive and negative in the last iteration. |
+| `jaccard_last` | Overlap (Jaccard index) of the positive cells before and after the last iteration; 1 means identical. |
+| `n_positive_initial`, `n_positive`, `fraction_positive` | Positive case cells at the start and at the end, and the latter divided by `n_case_cells`. |
+
+To see whether more iterations matter for your data, compare the donor burden
+after a second `idc.tl.fit` with a larger `pu_max_iter`.
+
+The numbers are kept in the h5ad file and in models written by `idc.save`.
+Results and models from earlier versions do not have them (`KeyError`); rerun
+`idc.tl.fit`. Skipped cell types have no rows.
+
+### Genes in `gene_contributions` and `de_results`
+
+The two tables list different genes on purpose:
+
+- `gene_contributions` has the genes in the projection of the full model: genes
+  that pass `min_cpm` and `exclude_genes` and have a nonzero standard deviation
+  in the control cells. Their number is `n_genes` in `celltype_summary`.
+- `de_results` has the genes given to the within-donor test, by default all
+  genes that pass `min_cpm`. `exclude_genes` is not applied, so mitochondrial
+  and ribosomal-protein genes are tested although the model does not use them.
+  `tested_only=False` also lists genes without enough fitted donors.
+
+`in_projection` is true for the genes of `gene_contributions`:
+`de[de.in_projection]` keeps only those. `DL_BH` is computed over all tested
+genes and is not recomputed by this selection.
 
 ## `idc.pl`
 
@@ -214,6 +258,34 @@ between cell types). `color`: `obs` column or gene (log1p CP10k of `layer`), or 
 list for several panels. `rotate=True` centres and rotates the displayed cells
 by SVD (axes "IDC 1", "IDC 2"). `hist=True` adds a histogram of `idc_score` by
 condition. `max_cells` subsamples with `random_state`.
+
+```python
+idc.pl.density_difference(adata, celltype, case=None, control=None, *, rotate=True,
+                          trim=0.01, max_cells=20000, random_state=0, gridsize=200,
+                          levels=30, vmax=None, cmap="mako", alpha=0.8,
+                          point_color="#FF9A7A", point_size=None, save=None)
+```
+Where on the IDC coordinates cells of case donors are denser than cells of control
+donors. A `scipy.stats.gaussian_kde` is fitted to the cells of each side (each
+density integrates to 1; all cells have the same weight, so donors with more cells
+count more), and filled contours show case minus control above the cells.
+
+| Argument | Meaning |
+|---|---|
+| `case`, `control` | Conditions to compare; default: those given to `idc.tl.fit`. Cells of other conditions are neither drawn nor used for the densities. |
+| `rotate` | Axes as in `idc.pl.embedding`. |
+| `trim` | Fraction of cells with the lowest density left out of the display and the axis ranges. The densities still include them. |
+| `max_cells`, `random_state` | Limit of cells per side used for the densities and drawn (random choice); `None`: all cells. |
+| `gridsize`, `levels` | Grid points per axis and number of filled contours. |
+| `vmax` | Colour range `-vmax` to `vmax`, 0 always in the middle; default: largest absolute difference. Use the same value to compare figures. |
+| `cmap`, `alpha` | Colour map and opacity of the contours. `"mako"` is light where case cells are denser, `"mako_r"` is reversed; any matplotlib colour map works. |
+| `point_color`, `point_size` | The cells, drawn below the contours. |
+
+Run time grows with the number of cells: about 11 s for 30,000 cells (15,000 per
+side) on a desktop computer, and 3 s with `max_cells=5000`.
+
+The coordinates come from the full model, which was trained on the same donors,
+so the figure is a description, not an evaluation of the case/control separation.
 
 ```python
 idc.pl.volcano(adata, celltype, n_label=10, alpha=0.05, *, save=None)

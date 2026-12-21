@@ -88,7 +88,7 @@ directory contains:
   `obs`: `idc_score`, `idc_score_full`, `idc_fold`, `idc_role`;
   `obsm`: `X_idc`; `varm`: `idc_contribution`, `idc_loading_1`, `idc_loading_2`;
   `uns["idc"]`: `params`, `config`, `version`, `score_mode`, `celltype_summary`,
-  `donor_burden`, `folds`, `de`, `de_donor`, `de_info`.
+  `donor_burden`, `folds`, `pu_diagnostics`, `de`, `de_donor`, `de_info`.
 
 ## Usage
 
@@ -111,6 +111,7 @@ idc.get.gene_contributions(adata, celltype="Microglia")
 # figures (each function returns a matplotlib Figure; save= writes a file)
 idc.pl.celltype_summary(adata, save="celltype_summary.png")
 idc.pl.embedding(adata, "Microglia", color=["idc_score", "condition"])
+idc.pl.density_difference(adata, "Microglia")   # case minus control cell density
 idc.pl.gene_contributions(adata, "Microglia")
 
 # within-donor differential expression along the disease-like score
@@ -131,9 +132,10 @@ adata.write_h5ad("results.h5ad")
 | Question | Function | Result |
 |---|---|---|
 | Which cells look disease-associated? | `idc.tl.fit` | `obs["idc_score"]` (held-out), `obs["idc_score_full"]` |
-| How are cells arranged along the disease axes? | `idc.tl.fit`, `idc.pl.embedding` | `obsm["X_idc"]` |
+| How are cells arranged along the disease axes? | `idc.tl.fit`, `idc.pl.embedding`, `idc.pl.density_difference` | `obsm["X_idc"]` |
 | How much disease-associated state does each donor carry? | `idc.get.donor_burden` | `uns["idc"]["donor_burden"]` |
 | Which cell types are affected? | `idc.get.celltype_summary`, `idc.pl.celltype_summary` | `uns["idc"]["celltype_summary"]` (AUROC, Mann–Whitney P) |
+| How did the PU iterations go? | `idc.get.pu_diagnostics` | `uns["idc"]["pu_diagnostics"]` (iterations, labels still changing, positive fraction) |
 | Which genes define the disease axes? | `idc.get.gene_contributions`, `idc.pl.gene_contributions` | `varm["idc_contribution"]`, `varm["idc_loading_1"]`, `varm["idc_loading_2"]` |
 | Which genes change, within patients, as cells become more disease-like? | `idc.tl.within_donor_test`, `idc.get.de_results`, `idc.pl.volcano` | `uns["idc"]["de"]`, `["de_donor"]`, `["de_info"]` |
 

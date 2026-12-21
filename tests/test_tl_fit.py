@@ -186,7 +186,7 @@ def test_g_h5ad_roundtrip_keeps_tables(lodo, tmp_path):
     path = tmp_path / "fitted.h5ad"
     out.write_h5ad(path)
     back = ad.read_h5ad(path)
-    for key in ("celltype_summary", "donor_burden", "folds"):
+    for key in ("celltype_summary", "donor_burden", "folds", "pu_diagnostics"):
         pd.testing.assert_frame_equal(back.uns["idc"][key].reset_index(drop=True),
                                       out.uns["idc"][key].reset_index(drop=True), check_dtype=False)
     assert back.uns["idc"]["score_mode"] == "lodo"
@@ -243,7 +243,7 @@ def test_burden_test_and_summary(lodo):
     row = idc.get.celltype_summary(out).set_index("celltype").loc["B"]
     assert row.mwu_U == res.statistic and row.mwu_p == res.pvalue and row.auroc == res.statistic / 16
     assert row.n_donors_case == 4 and row.n_donors_control == 4 and row.n_donors_heldout_condition == 2
-    assert row.score_mode == "lodo" and row.pu_status in {"CONVERGED", "UNCONVERGED"}
+    assert row.score_mode == "lodo" and "pu_status" not in row.index
 
 
 def test_copy_n_jobs_and_overrides(data, type_a):

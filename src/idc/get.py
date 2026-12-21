@@ -8,7 +8,10 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 
-__all__ = ["celltype_summary", "config", "de_results", "donor_burden", "gene_contributions", "params", "subset"]
+from .model import IDCModel, pu_diagnostics_table
+
+__all__ = ["celltype_summary", "config", "de_results", "donor_burden", "gene_contributions", "params",
+           "pu_diagnostics", "subset"]
 
 
 def _idc(adata) -> dict:
@@ -43,6 +46,10 @@ def de_results(adata, celltype: str | None = None, tested_only: bool = True) -> 
 
     ``tested_only=True`` keeps the genes with ``tested`` true (enough fitted donors); use ``DL_p`` / ``DL_BH``, not the
     auxiliary ``v2_*`` columns.
+
+    ``in_projection`` (added here): whether the gene is used by the cell type's full model, i.e. is listed by
+    :func:`gene_contributions`. It is false for genes left out of the fit by ``exclude_genes`` and for genes with zero
+    standard deviation in the control cells, which are still tested. ``<NA>``: the gene is no longer in ``adata``.
     """
     if "de" not in _idc(adata):
         raise KeyError('adata.uns["idc"]["de"] is absent; run idc.tl.within_donor_test first')
@@ -51,12 +58,54 @@ def de_results(adata, celltype: str | None = None, tested_only: bool = True) -> 
         table = table[table.celltype.astype(str) == str(celltype)]
     if tested_only:
         table = table[table.tested.astype(bool)]
-    return table.reset_index(drop=True)
+    table = table.reset_index(drop=True)
+    table["in_projection"] = _in_projection(adata, table)
+    return table
+
+
+def _in_projection(adata, table: pd.DataFrame) -> pd.Series:
+    contribution = adata.varm["idc_contribution"]
+    out = pd.Series(pd.NA, index=table.index, dtype="boolean")
+    position = pd.Index(adata.var_names.astype(str)).get_indexer(table.gene.astype(str))
+    for name in table.celltype.astype(str).unique():
+        rows = (table.celltype.astype(str) == name).to_numpy() & (position >= 0)
+        out[rows] = np.isfinite(contribution[name].to_numpy())[position[rows]]
+    return out
 
 
 def celltype_summary(adata) -> pd.DataFrame:
     """One row per cell type: status/reason, donor and cell counts, AUROC and Mann-Whitney test of held-out burden."""
-    return _idc(adata)["celltype_summary"].copy()
+    # "pu_status" is present only in results written by earlier versions; see pu_diagnostics
+    return _idc(adata)["celltype_summary"].drop(columns="pu_status", errors="ignore").copy()
+
+
+def pu_diagnostics(adata, celltype: str | None = None) -> pd.DataFrame:
+    """Numbers about the PU iterations of every fit: one row per cell type and fold (``fold="full"``: full model).
+
+    ``adata``: the AnnData written by ``idc.tl.fit``, or an ``IDCModel`` (from ``idc.tl.fit(..., return_model=True)`` or
+    ``idc.load``). Each PU iteration refits the classifier and relabels the case cells as positive or negative; it stops
+    when no label changes or after ``max_iterations``. The table only reports; no threshold is applied.
+
+    Columns: ``n_iterations``, ``max_iterations``; ``n_case_cells`` (case cells in PU training, the only cells whose label
+    can change); ``n_changed_first`` and ``n_changed_last`` (labels changed in the first and last iteration);
+    ``fraction_changed_last`` (of ``n_case_cells``); ``n_added_last`` and ``n_removed_last`` (cells that became positive
+    and negative); ``jaccard_last`` (overlap of the positive sets before and after the last iteration);
+    ``n_positive_initial``, ``n_positive`` and ``fraction_positive`` (positive case cells at the start, at the end, and
+    the latter as a fraction of ``n_case_cells``). ``heldout_donors``: donors left out of the fit, comma-separated.
+    """
+    if isinstance(adata, IDCModel):
+        names, table = list(adata.celltypes), pu_diagnostics_table(adata.celltypes)
+        missing = bool(names) and table.empty
+    else:
+        names, table = _celltypes(adata), _idc(adata).get("pu_diagnostics")
+        missing = table is None
+    if missing:
+        raise KeyError("no PU diagnostics: these results were written by an earlier version of idc; rerun idc.tl.fit")
+    if celltype is not None:
+        if str(celltype) not in names:
+            raise KeyError(f"cell type {celltype!r} was not fitted; fitted: {names}")
+        table = table[table.celltype.astype(str) == str(celltype)]
+    return table.reset_index(drop=True).copy()
 
 
 def donor_burden(adata, celltype: str | None = None, score: Literal["heldout", "full"] | None = None) -> pd.DataFrame:
