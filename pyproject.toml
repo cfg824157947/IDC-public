@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "idc-singlecell"
-version = "0.1.0"
+version = "0.2.0rc1"
 description = "Identification of Disease-associated Cells using within-donor covariance contrasts"
 readme = "README.md"
 license = {file = "LICENSE"}

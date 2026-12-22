@@ -12,3 +12,6 @@ example_output/
 
 # local design notes (not published)
 docs/design/
+
+# agent notes (kept locally, not published)
+AGENTS.md

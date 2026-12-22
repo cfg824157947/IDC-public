@@ -9,7 +9,7 @@ contribution scores, and a separate within-donor differential-expression test.
 
 - **Operating system:** tested on Linux (x86_64). IDC is pure Python with no
   compiled extensions of its own; macOS and Windows have not been tested.
-- **Python:** 3.10 or newer (tested with 3.10, 3.11 and 3.12).
+- **Python:** 3.10 or newer.
 - **Dependencies** (installed automatically; minimum versions from `pyproject.toml`):
   numpy ≥ 1.23, scipy ≥ 1.11, pandas ≥ 1.5, scikit-learn ≥ 1.2, anndata ≥ 0.9,
   threadpoolctl ≥ 3, PyYAML ≥ 6, matplotlib ≥ 3.6. The tests need pytest ≥ 7.
@@ -21,34 +21,45 @@ contribution scores, and a separate within-donor differential-expression test.
   `pip install -e '.[gpu]'`, exists for the low-level functions; it was not used
   for the tests below.)
 
-The full test suite (94 tests) passed on Linux x86_64 with these combinations:
-
-| Python | numpy | scipy | pandas | scikit-learn | anndata | matplotlib |
-|---|---|---|---|---|---|---|
-| 3.10.22 | 2.2.6 | 1.15.3 | 2.3.3 | 1.7.2 | 0.11.4 | 3.10.9 |
-| 3.12.12 | 2.5.5 | 1.18.1 | 3.1.2 | 1.7.2 | 0.13.5 | 3.11.2 |
-| 3.12.12 | 2.5.5 | 1.18.1 | 3.1.2 | 1.10.0 | 0.13.5 | 3.11.2 |
-| 3.12.12 | 1.26.4 | 1.17.1 | 2.1.4 | 1.7.2 | 0.9.2 | 3.11.2 |
-
 ## Installation
 
-From a clone of this repository:
+Install the release candidate directly from GitHub:
+
+```bash
+pip install "git+https://github.com/cfg824157947/IDC-public.git@v0.2.0-rc1"
+```
+
+Or, from a clone of this repository:
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -e '.[test]'
-python -m pytest            # optional: run the test suite (about 30 seconds)
+python -m pytest            # optional: run the test suite (about one minute)
 ```
 
-The distribution name is `idc-singlecell`; import it as `idc`. This is a local
-source installation, not a claim of availability on PyPI.
+The distribution name is `idc-singlecell`; import it as `idc`. IDC is not
+published on PyPI.
 
 Installation time: about 30 seconds in a new virtual environment on a desktop
 computer with a broadband connection (measured 23 s with Python 3.10 and 32 s with
 Python 3.12, including the download of all dependencies). It is longer on slow
 connections.
+
+## Tests
+
+```bash
+python -m pip install -e '.[test]'
+python -m pytest -q
+```
+
+For v0.2.0-rc1 the full test suite (151 tests) passed in about 50 seconds on
+Linux x86_64 with Python 3.12.12, numpy 2.5.5, scipy 1.18.1, pandas 3.1.2,
+scikit-learn 1.10.0, anndata 0.13.5, matplotlib 3.11.2, threadpoolctl 3.8.0,
+PyYAML 6.0.5 and pytest 9.2.0. The tests use synthetic data only.
+`tests/test_within_donor_dl.py` checks the within-donor DerSimonian–Laird test
+against a stored baseline (`tests/data/dl_core_baseline.json`).
 
 ## Demo
 
@@ -209,13 +220,27 @@ must be obtained through their providers and applicable access agreements.
 
 ## Citation
 
-Fengge Chang and Zhana Duren. *Contrasting within-donor gene covariation identifies
-disease-associated cells and genes in case–control single-cell studies.*
-Manuscript, 2026. No publication acceptance or DOI is asserted.
+If you use IDC, please cite:
+
+Fengge Chang and Zhana Duren. Contrasting within-donor gene covariation identifies
+disease-associated cells and genes in case–control single-cell studies.
+*bioRxiv* (2026). https://doi.org/10.64898/2026.11.06.764894
+
+```bibtex
+@article{chang2026idc,
+  title   = {Contrasting within-donor gene covariation identifies disease-associated
+             cells and genes in case--control single-cell studies},
+  author  = {Chang, Fengge and Duren, Zhana},
+  journal = {bioRxiv},
+  year    = {2026},
+  doi     = {10.64898/2026.11.06.764894},
+  url     = {https://doi.org/10.64898/2026.11.06.764894}
+}
+```
 
 ## License and release status
 
 MIT License, copyright (c) 2026 Fengge Chang and IDC contributors. See [LICENSE](LICENSE).
 Dependencies retain their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Version: v0.1.0. Repository: https://github.com/cfg824157947/IDC-public
+Version: v0.2.0-rc1 (release candidate). Repository: https://github.com/cfg824157947/IDC-public

@@ -1,5 +1,6 @@
-"""Datasets of this run: T2D Beta + the AD classes selected under gene filter v2 (pre-specified: held-out exact two-sided P < 0.05;
-genefilter_v2_rerun_20261031_v1/tables/fig5_class_selection.tsv), and the existing case-control comparator run of each AD class."""
+"""Datasets of this run: T2D Beta + the AD classes selected under the gene filter (pre-specified: held-out exact two-sided P < 0.05;
+class-selection table of the gene-filter run in the original analysis workspace, not included), and the existing case-control
+comparator run of each AD class. Directory names below refer to that workspace."""
 from pathlib import Path
 import pandas as pd
 DG = Path(__file__).resolve().parents[2]; G2 = DG / "genefilter_v2_rerun_20261031_v1"

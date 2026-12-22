@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""ANALYSIS_PLAN.md Part 2 step 3: DL within-donor test with per-donor slopes and bin ranges stored. --data t2d_beta|<region>_<class> (runs only if selected).
-Core = v2_slope_heterogeneity_20261031_v1/scripts/robust.py::core (same LGO bins, size factors, v2 MAP dispersion, per-donor NB fits, DL meta),
-copied here to also return the per-donor slopes and (bin 6 - bin 1) LGO score ranges."""
+"""Within-donor DerSimonian-Laird (DL) test with per-donor slopes and bin ranges stored. --data t2d_beta|<region>_<class> (runs only if selected).
+Core = the core function of an earlier analysis script (same LGO bins, size factors, v2 MAP dispersion, per-donor NB fits, DL meta),
+copied here to also return the per-donor slopes and (bin 6 - bin 1) LGO score ranges. Paths refer to the original analysis workspace (not included)."""
 import os
 for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"): os.environ[v] = "4"
 import argparse, json, sys, time
