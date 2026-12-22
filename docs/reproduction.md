@@ -24,8 +24,8 @@ Scientific source families:
   (`src/idc/within_donor_dl.py`): extracted from the final run script of the
   original analysis workspace (not included), retained as
   `reproduction/original/dl_run.py`.
-- Real-data fitting gene exclusions: reproduction/gene_filter.py (MT-, cytosolic
-  RPL/RPS exclusions, preserving nuclear respiratory-chain and MRPL/MRPS genes).
+- Real-data fitting gene exclusions: reproduction/gene_filter.py (MT- and
+  cytosolic RPL/RPS genes).
 
 Fitting genes and DE testing genes are distinct. For the paper, fitting used
 GENCODE v44 protein-coding genes with mean training-donor pseudobulk CPM > 1,
